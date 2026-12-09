@@ -51,7 +51,7 @@ export type AgentSpendDraft = {
 
 type ChatReply = {
   say: string;
-  action: ({ type: 'propose_spend' } & AgentSpendDraft) | { type: 'cancel_spend' } | null;
+  action: ({ type: 'propose_spend' } & AgentSpendDraft) | null;
   error?: string;
 };
 
@@ -187,8 +187,6 @@ export const useAgentStore = create<AgentState>()(
               bonds: activeBonds.map((b) => ({
                 id: b.id,
                 partner: b.partner,
-                type: 'couple',
-                isDefault: true,
                 vaultBalanceUsdc: s.vaultBalances[b.id] ?? 0,
               })),
               history: s.messages

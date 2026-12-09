@@ -22,20 +22,16 @@ const BASE_URL =
 type HistoryItem = { question: string; answer: string };
 type OnboardBody = {
   mode: 'react' | 'summary';
-  imported: string[];
   history: HistoryItem[];
   /** For 'react': the next interview question (intent + chips) the agent must ask. */
   next?: { intent: string; options: string[] };
 };
 
 function reactMessages(body: OnboardBody) {
-  const importedNote = body.imported.length
-    ? `You already imported their public self from ${body.imported.join(', ')}: Ben, Product Lead in Lisbon, employed, roughly €4k+/month, careful planner who hates surprises.`
-    : 'They skipped the import — everything you know comes from this conversation.';
   return [
     {
       role: 'system',
-      content: `You are a personal financial agent being born, interviewing your future human. ${importedNote}
+      content: `You are a personal financial agent being born, interviewing your future human. Everything you know comes from this conversation.
 Output ONLY one warm reaction sentence to their LATEST answer — specific to what they actually said, never generic praise. First person. Maximum 14 words. No emojis, no exclamation marks, no question, no quotes around your output.`,
     },
     { role: 'user', content: JSON.stringify({ interviewSoFar: body.history }) },
@@ -53,7 +49,7 @@ function summaryMessages(body: OnboardBody) {
 4. the ask-me-first rule they gave you
 Each line: first person ("I will…" / "You …"), maximum 22 words, no emojis. Where they typed a custom answer, quote their own words.`,
     },
-    { role: 'user', content: JSON.stringify({ imported: body.imported, interview: body.history }) },
+    { role: 'user', content: JSON.stringify({ interview: body.history }) },
   ];
 }
 

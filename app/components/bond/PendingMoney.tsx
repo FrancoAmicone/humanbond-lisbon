@@ -1,27 +1,15 @@
 /**
- * Everything about to move out of the bond, in one list.
- *
- * The bond dashboard used to show neither kind of pending payment: manual sends
- * lived only on the legacy `/vault` screen, and agent-negotiated proposals only
- * inside the `/agent` chat. So a couple looking at their own money could not see
- * what was queued against it. Both belong here, on the account they affect.
- *
- * The two are genuinely different and are labelled as such:
- *   · a MANUAL send waits for the partner's signature — approve/decline inline.
- *   · an AGENT proposal is already settled between the agents and waits for a
- *     HUMAN release on hito, which happens in the agent conversation. (CLAUDE.md
- *     chat rule #5: agents negotiate, humans release.)
- *
- * Design CI: borderless white rows, the Rules row pattern, red only for urgency.
+ * Every payment waiting on a signature, on the account it affects.
+ * A send above the vault's instant limit waits for the partner: approve or
+ * decline inline. Nothing here moves until it is signed on-chain.
  */
 'use client';
 
-import { useRouter } from 'next/navigation';
 import { formatUsdc, shortAddress } from '@/lib/vault/usdc';
 import { spendStatus, type VaultSpend } from '@/lib/vault/types';
 import { META } from '@/lib/design';
-import type { Payment } from '@/lib/agent/agentStore';
 import type { ActionStatus, TxState } from '@/lib/hooks/useVaultActions';
+import { txBusyLabel } from '@/lib/tx/useTxRunner';
 
 function relativeTime(timestamp: bigint): string {
   const seconds = Math.max(0, Math.floor(Date.now() / 1000) - Number(timestamp));
@@ -33,7 +21,6 @@ function relativeTime(timestamp: bigint): string {
 
 export function PendingMoney({
   spends,
-  proposals,
   viewer,
   partnerName,
   txState,
@@ -43,8 +30,6 @@ export function PendingMoney({
 }: {
   /** Every spend the module knows about; this component picks the open ones. */
   spends: VaultSpend[];
-  /** Agent-negotiated payments still waiting on a human release. */
-  proposals: Payment[];
   viewer: `0x${string}` | null;
   partnerName: string;
   /** Shared state (older callers). Ignored when `spendAction` is given. */
@@ -54,7 +39,6 @@ export function PendingMoney({
   onApprove: (spendId: `0x${string}`) => void;
   onCancel: (spendId: `0x${string}`) => void;
 }) {
-  const router = useRouter();
   const sharedBusy = txState === 'sending';
   // One pass: the open list and the "needs you" count come out together, and
   // spendStatus is computed once per spend instead of once per spend per pass.
@@ -67,7 +51,7 @@ export function PendingMoney({
     open.push({ spend, needsYou });
   }
 
-  if (open.length === 0 && proposals.length === 0) return null;
+  if (open.length === 0) return null;
 
   return (
     <section className="space-y-3">
@@ -84,8 +68,7 @@ export function PendingMoney({
         {open.map(({ spend, needsYou }) => {
           const action = spendAction?.(spend.spendId);
           const busy = action ? action.state === 'sending' : sharedBusy;
-          // "Signing…" while World App is open, "Confirming…" until the block lands.
-          const busyLabel = action?.phase === 'confirming' ? 'Confirming…' : 'Signing…';
+          const busyLabel = (action ? txBusyLabel(action.phase) : null) ?? 'Signing…';
           const approving = busy && action?.kind !== 'cancel';
           const cancelling = busy && action?.kind === 'cancel';
           return (
@@ -140,35 +123,6 @@ export function PendingMoney({
           );
         })}
 
-        {/* Agent proposals: the agents already agreed; only a human release is
-            missing, and that ceremony lives in the conversation. */}
-        {proposals.map((p) => (
-          <button
-            key={p.id}
-            onClick={() => router.push('/agent')}
-            className="w-full px-5 py-4 text-left transition-colors hover:bg-gray-50"
-          >
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <p className="font-anton text-lg text-black tracking-wide">
-                  {p.amountUsdc.toFixed(2)}
-                  <span className={`${META} ml-1`}>USDC</span>
-                </p>
-                <p className={`${META} mt-0.5 truncate`}>
-                  {p.label} · to {p.recipientEns}
-                </p>
-              </div>
-              <p className={`${META} shrink-0 text-right flex items-center gap-1.5`}>
-                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                Your release
-              </p>
-            </div>
-            <p className={`${META} mt-2`}>
-              Your agents settled it — {p.shareYou.toFixed(2)} you / {p.sharePartner.toFixed(2)}{' '}
-              {partnerName}. Tap to release on your hito
-            </p>
-          </button>
-        ))}
       </div>
     </section>
   );

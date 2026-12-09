@@ -1,7 +1,7 @@
 import { after, NextResponse } from 'next/server';
 import { getAddress, isAddress, isAddressEqual, parseAbiItem, zeroAddress, zeroHash } from 'viem';
 import type { NotificationParams, NotificationType } from '@/lib/notifications/types';
-import { LIVE_BOND_ID } from '@/lib/agent/liveBond';
+import { BOND_PATH } from '@/lib/agent/bondRoute';
 import { CONTRACT_ADDRESSES, HUMAN_BOND_ABI, WORLD_APP_CONFIG } from '@/lib/contracts';
 import { requireSession } from '@/lib/server/session';
 import { rateLimit } from '@/lib/server/rateLimit';
@@ -29,12 +29,12 @@ const NOTIFICATIONS: Record<NotificationType, NotificationContent> = {
     dissolution_requested: {
         title: '⚠️ Dissolution Requested',
         message: () => 'Your partner started dissolving the bond. You have 3 days before it settles.',
-        path: () => `/bond/${LIVE_BOND_ID}`,
+        path: () => BOND_PATH,
     },
     dissolution_cancelled: {
         title: '✋ Dissolution Cancelled',
         message: () => 'Your partner cancelled the dissolution request. The bond remains active.',
-        path: () => `/bond/${LIVE_BOND_ID}`,
+        path: () => BOND_PATH,
     },
     // Executed is different: the bond no longer exists, so /bond/* would only
     // bounce. /home is where an unbonded human belongs — and shows the cooldown.
@@ -61,7 +61,7 @@ const NOTIFICATIONS: Record<NotificationType, NotificationContent> = {
     vault_created: {
         title: '🔐 Shared Wallet Created',
         message: () => 'Your bond now has a shared wallet. Tap to see it.',
-        path: () => '/vault',
+        path: () => BOND_PATH,
     },
     vault_spend_proposed: {
         title: '✍️ Your signature is needed',
@@ -69,24 +69,24 @@ const NOTIFICATIONS: Record<NotificationType, NotificationContent> = {
             p.amount
                 ? `Your partner wants to send ${p.amount} ${p.token ?? 'USDC'} from your shared wallet. It needs your approval.`
                 : 'Your partner proposed a payment from your shared wallet. It needs your approval.',
-        path: (p) => (p.spendId ? `/vault/pending/${p.spendId}` : '/vault'),
+        path: () => BOND_PATH,
     },
     vault_spend_approved: {
         title: '✅ Payment Approved',
         message: (p) =>
             p.amount ? `Your partner approved the ${p.amount} ${p.token ?? 'USDC'} payment. It has been sent.` : 'Your partner approved the payment. It has been sent.',
-        path: () => '/vault',
+        path: () => BOND_PATH,
     },
     vault_spend_cancelled: {
         title: '🚫 Payment Cancelled',
         message: () => 'A pending payment from your shared wallet was cancelled.',
-        path: () => '/vault',
+        path: () => BOND_PATH,
     },
     vault_spend_executed: {
         title: '💸 Payment Sent',
         message: (p) =>
             p.amount ? `${p.amount} ${p.token ?? 'USDC'} was sent from your shared wallet.` : 'A payment was sent from your shared wallet.',
-        path: () => '/vault',
+        path: () => BOND_PATH,
     },
 };
 
