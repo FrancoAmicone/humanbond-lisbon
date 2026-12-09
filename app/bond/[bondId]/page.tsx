@@ -6,6 +6,7 @@
 'use client';
 
 import Link from 'next/link';
+import { formatUnits } from 'viem';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { ArrowDownToLine, MessageCircle, Send } from 'lucide-react';
@@ -115,6 +116,13 @@ export default function BondWalletPage() {
           </p>
           {vault ? (
             <p className={`${META} mt-1`}>{formatUsdc(vault.remainingFreeAllowance)} USDC instant budget left today</p>
+          ) : null}
+          {vault && vault.foreignAssets.length > 0 ? (
+            // Tokens the module cannot move or split — shown so they never look lost.
+            <p className="mt-2 text-[11px] font-medium text-amber-300">
+              Also holds {vault.foreignAssets.map((a) => `${formatUnits(a.balance, a.decimals)} ${a.symbol}`).join(', ')} —
+              not managed by the app and not part of the 50/50 split.
+            </p>
           ) : null}
           <div className="mt-4 flex gap-2">
             {canSend ? (

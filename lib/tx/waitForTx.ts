@@ -5,9 +5,8 @@
  * `transaction_id` — an id for World App's relayer, not a chain tx hash. The hash
  * only exists once the relayer has bundled it, so confirmation is two steps:
  *
- *   1. Poll the Developer Portal for the hash
- *      GET https://developer.worldcoin.org/api/v2/minikit/transaction/{id}?app_id=…&type=transaction
- *      (the same endpoint @worldcoin/minikit-react's useWaitForTransactionReceipt polls).
+ *   1. Poll the Developer Portal for the hash, through our own `/api/tx/{id}`
+ *      proxy (app/api/tx/[id]/route.ts) so it never depends on the portal's CORS.
  *   2. Wait for the receipt on Worldchain (480) with viem, and treat `reverted` as failure.
  *
  * This is the ONLY place that knows about relayer ids. MiniKit 2 returns a
@@ -18,9 +17,8 @@ import type { Hash, TransactionReceipt } from 'viem';
 import { getPublicClient } from '@wagmi/core';
 import { wagmiConfig } from '@/lib/wagmi/config';
 import { worldchain } from '@/lib/wagmi/worldchain';
-import { WORLD_APP_CONFIG } from '@/lib/contracts';
 
-const PORTAL_TX_ENDPOINT = 'https://developer.worldcoin.org/api/v2/minikit/transaction';
+const TX_LOOKUP_ENDPOINT = '/api/tx';
 
 /** Long enough for a congested relayer; short enough that the UI never hangs forever. */
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -79,8 +77,8 @@ async function lookupTransactionHash(url: string): Promise<Hash | null> {
 }
 
 /** Step 1: relayer id → chain tx hash, polled until the deadline. */
-async function resolveTransactionHash(transactionId: string, appId: string, deadline: number): Promise<Hash> {
-  const url = `${PORTAL_TX_ENDPOINT}/${encodeURIComponent(transactionId)}?app_id=${encodeURIComponent(appId)}&type=transaction`;
+async function resolveTransactionHash(transactionId: string, deadline: number): Promise<Hash> {
+  const url = `${TX_LOOKUP_ENDPOINT}/${encodeURIComponent(transactionId)}`;
   while (Date.now() < deadline) {
     const hash = await lookupTransactionHash(url);
     if (hash) return hash;
@@ -97,10 +95,10 @@ async function resolveTransactionHash(transactionId: string, appId: string, dead
  */
 export async function waitForMiniKitTx(
   transactionId: string,
-  { timeoutMs = DEFAULT_TIMEOUT_MS, appId = WORLD_APP_CONFIG.APP_ID }: { timeoutMs?: number; appId?: string } = {},
+  { timeoutMs = DEFAULT_TIMEOUT_MS }: { timeoutMs?: number } = {},
 ): Promise<TransactionReceipt> {
   const deadline = Date.now() + timeoutMs;
-  const hash = await resolveTransactionHash(transactionId, appId, deadline);
+  const hash = await resolveTransactionHash(transactionId, deadline);
 
   const client = getPublicClient(wagmiConfig, { chainId: worldchain.id });
   if (!client) throw new Error('No Worldchain client configured');

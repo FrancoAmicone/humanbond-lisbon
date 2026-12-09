@@ -52,7 +52,7 @@ const AGENT_TOOLS = [
           },
           recipient: {
             type: 'string',
-            description: 'The recipient ENS name or 0x-prefixed EVM address.',
+            description: 'The recipient 0x-prefixed EVM address, exactly as the human gave it.',
           },
           amountUsdc: {
             type: 'number',
@@ -100,7 +100,7 @@ HOW MONEY WORKS:
 - When the bond ends, the wallet is split 50/50 automatically.
 - Personal spending stays private and never touches the shared wallet.
 
-Answer in 1–3 short sentences. When ${b.profile.name} asks to pay for something SHARED and a wallet exists, call propose_spend. The recipient must be a 0x address or ENS name they gave you — never invent one; if it is missing, ask for it instead of calling the tool. Never propose more than the wallet balance. Never call a tool for personal purchases or questions.`;
+Answer in 1–3 short sentences. When ${b.profile.name} asks to pay for something SHARED and a wallet exists, call propose_spend. The recipient must be a 0x wallet address they gave you — never invent one; if they give a name instead, ask for the address before calling the tool. Never propose more than the wallet balance. Never call a tool for personal purchases or questions.`;
 }
 
 function actionFromToolCall(call: ToolCall): AgentAction {
