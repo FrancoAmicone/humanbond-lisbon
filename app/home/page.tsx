@@ -8,12 +8,13 @@
 'use client'
 
 import Link from "next/link";
-import { useAuthStore } from "@/state/authStore";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useMarriage } from "@/lib/marriage/context";
 import { useNotificationPermission } from "@/lib/hooks/useNotificationPermission";
-import { peekBondCelebrationFlag, consumeBondCelebrationFlag } from "@/lib/bondCelebration";
+import { humanBondCall, useBondTx } from "@/lib/marriage/useBondTx";
+import { sendAndConfirm } from "@/lib/tx/sendAndConfirm";
+import { txBusyLabel } from "@/lib/tx/useTxRunner";
 import {
   Heart,
   Handshake,
@@ -31,8 +32,6 @@ import {
 import Image from "next/image";
 import { useWorldProfile, displayName, triggerDirectChat } from "@/lib/worldcoin/useWorldProfile";
 import { isInWorldApp } from "@/lib/worldcoin/initMiniKit";
-import { CONTRACT_ADDRESSES, HUMAN_BOND_ABI } from "@/lib/contracts";
-import { MiniKit } from "@worldcoin/minikit-js";
 import { USE_MOCKS } from "@/lib/config";
 import { simulateTx } from "@/lib/mocks/mockTx";
 
@@ -42,21 +41,19 @@ import { useRouteGuard } from "@/lib/hooks/useLiveStage";
 
 import { AliveCta } from "../components/agent/AliveCta";
 
-// ---------------------------------------------------------------------------
+/** World App presence never changes during a session. */
+const subscribeNever = () => () => {};
 
 export default function HomePage() {
   const router = useRouter();
-  const { isVerified, checkVerificationExpiry } = useAuthStore();
   const {
     isConnected,
     dashboard,
     isDashboardLoading,
-    refetchDashboard: refetch,
     incomingProposals,
     outgoingProposal,
     hasPendingProposal,
     isProposalsLoading,
-    refetchProposals,
     marriageView,
     isMarriageLoading,
     cooldown,
@@ -72,22 +69,9 @@ export default function HomePage() {
     (marriageView?.bondId ?? null) as `0x${string}` | null,
   );
 
-  const [isLoading, setIsLoading] = useState(true);
   const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
-  // After an accept, the flag used to trigger a heart overlay saying "You're
-  // Bonded!" — right before BondedOnboarding says it again. One screen too many:
-  // now the flag only holds the loading state until the bond is visible on-chain,
-  // and the ring assembly does the celebrating.
-  const [awaitingBond, setAwaitingBond] = useState(
-    () => typeof window !== "undefined" && peekBondCelebrationFlag()
-  );
-  const handleBondArrived = useCallback(() => {
-    consumeBondCelebrationFlag();
-    setAwaitingBond(false);
-  }, []);
-
   // Live countdown for cooldown
-  const [nowTs, setNowTs] = useState(Math.floor(Date.now() / 1000));
+  const [nowTs, setNowTs] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
     if (!cooldown?.isActive) return;
     const id = setInterval(() => setNowTs(Math.floor(Date.now() / 1000)), 1000);
@@ -102,21 +86,15 @@ export default function HomePage() {
   const cooldownMinutes = Math.floor((cooldownRemaining % 3600) / 60);
   const isCooldownActive = cooldown?.isActive && cooldownRemaining > 0;
   const [showCancelProposalConfirm, setShowCancelProposalConfirm] = useState(false);
-  const [cancelProposalState, setCancelProposalState] = useState<"idle" | "sending" | "success" | "error">("idle");
-  const [cancelProposalError, setCancelProposalError] = useState<string | null>(null);
-  const [localProposalCancelled, setLocalProposalCancelled] = useState(false);
+  const { run: runBondTx, statusOf: bondTxStatus, reset: resetBondTx } = useBondTx<"cancel">();
+  const cancelStatus = bondTxStatus("cancel");
+  const cancelProposalState = cancelStatus.state;
+  const cancelProposalError = cancelStatus.error;
 
   // Resolve outgoing partner username — only fires when there's a pending proposal
   const { profile: pendingPartnerProfile, isLoading: isPendingPartnerLoading } = useWorldProfile(
     outgoingProposal?.proposed ?? null
   );
-
-  // Clear optimistic cancel flag once on-chain confirms no pending proposal
-  useEffect(() => {
-    if (!hasPendingProposal && localProposalCancelled) {
-      setLocalProposalCancelled(false);
-    }
-  }, [hasPendingProposal, localProposalCancelled]);
 
   // Routing is the contract's job, not this page's: useRouteGuard sends the
   // user to /profile exactly when the dashboard stage is reached (bond + vault
@@ -124,40 +102,18 @@ export default function HomePage() {
   useRouteGuard('/home');
 
   // Detect World App on client to conditionally show chat buttons
-  const [isWorldApp, setIsWorldApp] = useState(false);
-  useEffect(() => { setIsWorldApp(isInWorldApp()) }, []);
+  const isWorldApp = useSyncExternalStore(subscribeNever, isInWorldApp, () => false);
 
-  const handleCancelProposal = async () => {
-    try {
-      setCancelProposalState("sending");
-      setCancelProposalError(null);
-
+  // Done only once the cancellation is mined; the query invalidation in
+  // useBondTx then drops the pending proposal from the next render.
+  const handleCancelProposal = () =>
+    runBondTx("cancel", "cancel", async ({ confirming }) => {
       if (USE_MOCKS) {
         await simulateTx("single");
-        setCancelProposalState("success");
-        setLocalProposalCancelled(true);
         return;
       }
-
-      const { finalPayload } = await MiniKit.commandsAsync.sendTransaction({
-        transaction: [{
-          address: CONTRACT_ADDRESSES.HUMAN_BOND,
-          abi: HUMAN_BOND_ABI,
-          functionName: "cancelProposal",
-          args: [],
-        }],
-      });
-
-      if (finalPayload.status === "error") throw new Error("Transaction failed");
-
-      setCancelProposalState("success");
-      setLocalProposalCancelled(true);
-      setTimeout(() => { refetch(); refetchProposals(); }, 2000);
-    } catch (err) {
-      setCancelProposalState("error");
-      setCancelProposalError(err instanceof Error ? err.message : "Failed to cancel proposal");
-    }
-  };
+      await sendAndConfirm(humanBondCall("cancelProposal", []), confirming);
+    });
 
   // Function to copy address to clipboard
   const copyToClipboard = async (walletAddress: string) => {
@@ -166,49 +122,15 @@ export default function HomePage() {
       setCopiedAddress(walletAddress);
       // Reset after 2 seconds
       setTimeout(() => setCopiedAddress(null), 2000);
-    } catch (err) {
-      console.error('Failed to copy address:', err);
+    } catch {
+      // Clipboard refused (permissions) — nothing to show.
     }
   };
 
   // Get marriage status from contract
   const isBonded = isConnected && (dashboard?.isBonded ?? false);
   const hasIncomingProposals = isConnected && incomingProposals.length > 0;
-  const effectiveHasPendingProposal = hasPendingProposal && !localProposalCancelled;
-
-  // Poll dashboard while waiting for on-chain bond confirmation after accept
-  useEffect(() => {
-    if (!awaitingBond) return;
-    if (isBonded) {
-      handleBondArrived();
-      return;
-    }
-    void refetch();
-    const pollId = setInterval(() => { void refetch(); }, 1500);
-    const timeoutId = setTimeout(handleBondArrived, 20000);
-    return () => {
-      clearInterval(pollId);
-      clearTimeout(timeoutId);
-    };
-  }, [awaitingBond, isBonded, refetch, handleBondArrived]);
-
-  /**
-   * Check if user is verified before showing content
-   * Redirect to landing page if not verified
-   */
-  useEffect(() => {
-    // Check verification status
-    const isValid = checkVerificationExpiry();
-
-    if (!USE_MOCKS && (!isVerified || !isValid)) {
-      // Not verified or verification expired - redirect to landing
-      router.replace("/");
-      return;
-    }
-
-    // User is verified - show content
-    setIsLoading(false);
-  }, [isVerified, checkVerificationExpiry, router]);
+  const effectiveHasPendingProposal = hasPendingProposal;
 
   // Show loading state while checking verification or fetching dashboard
   // Include isMarriageLoading only if the user is potentially married to unify animations.
@@ -216,7 +138,7 @@ export default function HomePage() {
   // landing before it resolves would flash "name your wallet" at a couple who has one.
   const isDataLoading = isConnected && (isDashboardLoading || isProposalsLoading || (dashboard?.isBonded && (isMarriageLoading || isVaultLoading)));
 
-  if (isLoading || isDataLoading || awaitingBond) {
+  if (isDataLoading) {
     return (
       <div className="min-h-screen bg-[#E8E8E8] flex flex-col items-center justify-center p-6">
         <div className="relative">
@@ -241,18 +163,18 @@ export default function HomePage() {
             {hasIncomingProposals && (
               <Link
                 href="/marriage/proposals"
-                className="w-full bg-white rounded-[2.5rem] px-7 py-5 flex items-center gap-5 shadow-[0_20px_50px_rgba(0,0,0,0.04)] border border-black-50 animate-in zoom-in duration-500 hover:border-black-100 transition-all group"
+                className="w-full bg-white rounded-[2.5rem] px-7 py-5 flex items-center gap-5 shadow-[0_20px_50px_rgba(0,0,0,0.04)] border border-gray-50 animate-in zoom-in duration-500 hover:border-gray-100 transition-all group"
               >
-                <div className="w-12 h-12 bg-white rounded-2xl flex items-center justify-center shadow-lg shadow-black-100 shrink-0 overflow-hidden p-1.5 border border-black-100">
+                <div className="w-12 h-12 bg-white rounded-2xl flex items-center justify-center shadow-lg shadow-gray-100 shrink-0 overflow-hidden p-1.5 border border-gray-100">
                   <Image src="/Isotype.png" alt="HumanBond" width={36} height={36} className="w-full h-full object-contain" />
                 </div>
                 <div className="flex-1 text-left space-y-1.5">
                   <h3 className="text-base font-black text-gray-900 tracking-tight">
                     {incomingProposals.length} open bond invite{incomingProposals.length > 1 ? 's' : ''}
                   </h3>
-                  <p className="text-[10px] font-bold text-black-400 uppercase tracking-widest">Tap to review</p>
+                  <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">Tap to review</p>
                 </div>
-                <ArrowRight size={18} className="text-black-300 group-hover:text-black-500 group-hover:translate-x-1 transition-all" />
+                <ArrowRight size={18} className="text-gray-300 group-hover:text-gray-500 group-hover:translate-x-1 transition-all" />
               </Link>
             )}
 
@@ -365,13 +287,13 @@ export default function HomePage() {
               )}
               <h1 className="text-5xl md:text-7xl font-black text-gray-900 tracking-tighter leading-[0.9] flex flex-col">
                 {effectiveHasPendingProposal ? (
-                  <span className="text-gray-9As00">Shared Destiny.</span>
+                  <span className="text-gray-900">Shared Destiny.</span>
                 ) : hasIncomingProposals ? (
-                  <span className="text-black-500">Your Turn.</span>
+                  <span className="text-gray-500">Your Turn.</span>
                 ) : (
                   <>
                     <span>Human</span>
-                    <span className="text-balck-600">Bond.</span>
+                    <span className="text-black">Bond.</span>
                   </>
                 )}
               </h1>
@@ -454,15 +376,6 @@ export default function HomePage() {
         )}
       </main>
 
-      {process.env.NODE_ENV !== "production" && (
-        <Link
-          href="/test"
-          className="relative z-10 pb-4 text-center font-mono text-[9px] uppercase tracking-[0.16em] text-gray-400 transition-colors hover:text-black"
-        >
-          test
-        </Link>
-      )}
-
       {/* Cancel Proposal Confirm Modal */}
       {showCancelProposalConfirm && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
@@ -506,7 +419,7 @@ export default function HomePage() {
                 <button
                   onClick={() => {
                     setShowCancelProposalConfirm(false);
-                    setCancelProposalState("idle");
+                    resetBondTx("cancel");
                   }}
                   className="w-full py-4 px-6 rounded-2xl text-sm font-black text-white bg-gray-900 hover:bg-black transition-all active:scale-95 shadow-lg shadow-gray-200"
                 >
@@ -515,11 +428,11 @@ export default function HomePage() {
               ) : (
                 <>
                   <button
-                    onClick={handleCancelProposal}
+                    onClick={() => void handleCancelProposal()}
                     disabled={cancelProposalState === "sending"}
                     className="w-full py-4 px-6 rounded-2xl text-sm font-black text-white bg-red-500 hover:bg-red-600 transition-all active:scale-95 shadow-lg shadow-red-200 disabled:opacity-50"
                   >
-                    {cancelProposalState === "sending" ? "Processing..." : "Yes, Cancel It"}
+                    {txBusyLabel(cancelStatus.phase) ?? "Yes, Cancel It"}
                   </button>
                   <button
                     onClick={() => setShowCancelProposalConfirm(false)}

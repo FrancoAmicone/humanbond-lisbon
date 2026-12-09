@@ -13,7 +13,10 @@
 
 import { useState, useEffect } from "react";
 import { MiniKit, VerificationLevel } from "@worldcoin/minikit-js";
-import { CONTRACT_ADDRESSES, HUMAN_BOND_ABI, WORLD_APP_CONFIG } from "@/lib/contracts";
+import { WORLD_APP_CONFIG } from "@/lib/contracts";
+import { humanBondCall, useBondTx } from "@/lib/marriage/useBondTx";
+import { MiniKitError, sendAndConfirm } from "@/lib/tx/sendAndConfirm";
+import { txBusyLabel } from "@/lib/tx/useTxRunner";
 import { useAuthStore } from "@/state/authStore";
 import { useMarriage } from "@/lib/marriage/context";
 import { isInWorldApp } from "@/lib/worldcoin/initMiniKit";
@@ -24,13 +27,11 @@ import { useWorldProfile, resolveToAddress, triggerDirectChat } from "@/lib/worl
 import { sendNotification } from "@/lib/hooks/useNotify";
 import { USE_MOCKS } from "@/lib/config";
 import { simulateTx } from "@/lib/mocks/mockTx";
-import { explainTxError, type FriendlyTxError } from "@/lib/worldcoin/txErrors";
 import { TxErrorNotice } from "@/app/components/TxErrorNotice";
 import dynamic from "next/dynamic";
 
 const PrenupModal = dynamic(() => import("./PrenupModal").then(m => m.PrenupModal), { ssr: false });
 
-type ProposalState = "idle" | "verifying" | "sending" | "success" | "error";
 
 export function CreateProposalForm() {
   // Raw value the user types — can be "@alice", "alice", or "0x..."
@@ -42,9 +43,11 @@ export function CreateProposalForm() {
   const [isResolving, setIsResolving] = useState(false);
   const [resolveError, setResolveError] = useState<string | null>(null);
 
-  const [state, setState] = useState<ProposalState>("idle");
+  const { run, statusOf, reset: resetTx } = useBondTx<"propose">();
+  const proposeStatus = statusOf("propose");
+  const state = proposeStatus.state;
+  const txError = proposeStatus.txError;
   const [error, setError] = useState<string | null>(null);
-  const [txError, setTxError] = useState<FriendlyTxError | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [isWorldApp, setIsWorldApp] = useState(false);
   const [showPrenup, setShowPrenup] = useState(false);
@@ -152,75 +155,38 @@ export function CreateProposalForm() {
   /**
    * Step 2: Main flow after prenup confirmation: Verify with World ID → Send Transaction
    */
-  const handlePrenupConfirm = async () => {
+  const handlePrenupConfirm = () => {
     setShowPrenup(false);
-    setTxError(null);
-
-    try {
-      setState("verifying");
-
+    resetTx("propose");
+    void run("propose", "propose", async ({ confirming }) => {
       if (USE_MOCKS) {
-        setState("sending");
         await simulateTx("proposalSent", "Propose bond");
-        setState("success");
-        setTxHash("0xmocktransactionhash");
         return;
       }
-
+      if (!resolvedAddress) throw new Error("Enter a valid address or @username");
       const userWallet = MiniKit.user?.walletAddress || walletAddress;
+      if (!userWallet) throw new Error("Wallet address not available. Please try again.");
 
-      if (!userWallet) {
-        throw new Error("Wallet address not available. Please try again.");
-      }
-
-      const { finalPayload: verifyPayload } = await MiniKit.commandsAsync.verify({
+      const { finalPayload } = await MiniKit.commandsAsync.verify({
         action: WORLD_APP_CONFIG.ACTIONS.PROPOSE_BOND,
         signal: userWallet,
         verification_level: VerificationLevel.Orb,
       });
+      if (finalPayload.status === "error") throw new MiniKitError(finalPayload);
 
-      if (verifyPayload.status === "error") {
-        setTxError(explainTxError(verifyPayload));
-        setState("error");
-        return;
-      }
-
-      const merkleRoot = verifyPayload.merkle_root;
-      const nullifierHash = verifyPayload.nullifier_hash;
-      const proofArray = decodeProof(verifyPayload.proof);
-
-      setState("sending");
-      const { finalPayload: txPayload } = await MiniKit.commandsAsync.sendTransaction({
-        transaction: [
-          {
-            address: CONTRACT_ADDRESSES.HUMAN_BOND,
-            abi: HUMAN_BOND_ABI,
-            functionName: "propose",
-            args: [
-              resolvedAddress,
-              merkleRoot,
-              nullifierHash,
-              proofArray,
-            ],
-          },
-        ],
-      });
-
-      if (txPayload.status === "error") {
-        setTxError(explainTxError(txPayload));
-        setState("error");
-        return;
-      }
-
-      setState("success");
-      setTxHash(txPayload.transaction_id || null);
-      sendNotification(resolvedAddress, 'proposal_received');
-
-    } catch (err: unknown) {
-      console.error("Proposal error:", err);
-      setState("error");
-      setTxError(explainTxError(err));
-    }
+      const receipt = await sendAndConfirm(
+        humanBondCall("propose", [
+          resolvedAddress,
+          finalPayload.merkle_root,
+          finalPayload.nullifier_hash,
+          decodeProof(finalPayload.proof),
+        ]),
+        confirming,
+      );
+      // Only a MINED proposal is worth a push — the partner can act on it now.
+      setTxHash(receipt.transactionHash);
+      void sendNotification(resolvedAddress, "proposal_received");
+    });
   };
 
   const handleRemindInChat = () => {
@@ -229,7 +195,7 @@ export function CreateProposalForm() {
     triggerDirectChat(resolvedUsername ?? resolvedAddress)
   }
 
-  const isLoading = state === "verifying" || state === "sending";
+  const isLoading = state === "sending";
 
   return (
     <div className="w-full max-w-md mx-auto">
@@ -335,7 +301,7 @@ export function CreateProposalForm() {
             {isLoading ? (
               <>
                 <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                <span>Processing...</span>
+                <span>{txBusyLabel(proposeStatus.phase)}</span>
               </>
             ) : (
               <>

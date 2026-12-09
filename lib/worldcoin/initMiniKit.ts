@@ -5,34 +5,6 @@
  */
 
 import { MiniKit } from '@worldcoin/minikit-js'
-import { WORLD_APP_CONFIG } from '@/lib/contracts'
-
-/**
- * MiniKit Configuration
- * APP_ID must match your app ID from the Developer Portal.
- *
- * Sourced from WORLD_APP_CONFIG rather than an env var: NEXT_PUBLIC_WORLD_APP_ID
- * was never set anywhere, so this silently resolved to `undefined`. The app id
- * lives in lib/contracts alongside the addresses it must stay in sync with.
- */
-export const MINIKIT_CONFIG = {
-  app_id: WORLD_APP_CONFIG.APP_ID,
-}
-
-/**
- * Initialize MiniKit
- * This should be called once when the app loads
- * The MiniKitProvider handles this automatically
- */
-export const initMiniKit = () => {
-  if (typeof window === 'undefined') {
-    return // Only initialize on client side
-  }
-
-  // MiniKit is automatically initialized by MiniKitProvider
-  // This function is here for any additional setup you might need
-  console.log('MiniKit initialized:', MiniKit.isInstalled())
-}
 
 /**
  * Check if running inside World App
@@ -67,10 +39,8 @@ export const isInWorldApp = (): boolean => {
     }
 
     return MiniKit.isInstalled()
-  } catch (error) {
-    // MiniKit throws an error when not running in World App
-    // This is expected behavior, not an actual error
-    console.log('isInWorldApp check:', error)
+  } catch {
+    // MiniKit throws when not running in World App — expected, not an error.
     return false
   }
 }

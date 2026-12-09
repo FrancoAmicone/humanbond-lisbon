@@ -23,7 +23,7 @@ import { useVaultActions } from '@/lib/hooks/useVaultActions';
 import { useEnsAvailability } from '@/lib/hooks/useEnsAvailability';
 import { resolveAutoLabel, useSuggestedLabel } from '@/lib/ens/autoLabel';
 import { ENS_PARENT } from '@/lib/contracts/registrar';
-import { USE_MOCKS } from '@/lib/config';
+import { BOND_PATH } from '@/lib/agent/bondRoute';
 import { AliveCta } from '@/app/components/agent/AliveCta';
 
 export function BondedOnboarding({ partnerAddress }: { partnerAddress: string | null }) {
@@ -48,16 +48,12 @@ export function BondedOnboarding({ partnerAddress }: { partnerAddress: string | 
   const usernameB = iAmPartnerA ? profile.username : myProfile.username;
   const suggestedLabel = useSuggestedLabel(usernameA, usernameB, bondId);
 
-  const { vault, refetch: refetchVault } = useBondVault(partnerA, partnerB, bondId);
-  const handleDone = useCallback(() => {
-    void refetchVault();
-  }, [refetchVault]);
-  const { state, error, txError, createVault } = useVaultActions({
+  const { vault } = useBondVault(partnerA, partnerB, bondId);
+  const { state, phase: txPhase, error, txError, createVault } = useVaultActions({
     bondId,
     partnerA,
     partnerB,
     partner,
-    onDone: handleDone,
   });
 
   // The suggestion arrives async; keeping the draft nullable lets it fall through
@@ -80,27 +76,9 @@ export function BondedOnboarding({ partnerAddress }: { partnerAddress: string | 
     if (created) localStorage.setItem('hb-bond-ceremony-seen', '1');
   }, [created]);
 
-  // The Safe needs a few blocks after submission before vaultOf(bondId) returns
-  // it. Poll so the screen flips on its own instead of looking frozen.
-  const [awaitingCreation, setAwaitingCreation] = useState(false);
-  const isConfirming = awaitingCreation && !created;
-
-  useEffect(() => {
-    if (!isConfirming) return;
-    let attempts = 0;
-    const id = setInterval(() => {
-      attempts += 1;
-      void refetchVault();
-      // Give up after ~2 min so a dropped tx never leaves the screen stuck.
-      if (attempts >= 40) {
-        clearInterval(id);
-        setAwaitingCreation(false);
-      }
-    }, 3000);
-    return () => clearInterval(id);
-  }, [isConfirming, refetchVault]);
-
-  const isBusy = state === 'sending' || isConfirming;
+  // createVault resolves only once the batch is MINED and the vault reads are
+  // refetched, so `created` flips on its own — no polling.
+  const isBusy = state === 'sending';
 
   /**
    * Claims the name AND creates the wallet — one batch, one popup.
@@ -115,20 +93,13 @@ export function BondedOnboarding({ partnerAddress }: { partnerAddress: string | 
       availability.status === 'available' && availability.label
         ? availability.label
         : await resolveAutoLabel(usernameA, usernameB, bondId);
-    const ok = await createVault(label);
-    if (ok) {
-      setBondEnsLabel(label);
-      if (!USE_MOCKS) setAwaitingCreation(true);
-    }
+    if (await createVault(label)) setBondEnsLabel(label);
   }, [bondId, isBusy, availability, usernameA, usernameB, createVault, setBondEnsLabel]);
 
-  const bondHref = bonds[0] ? `/bond/${bonds[0].id}` : '/agent';
+  const bondHref = bonds.length > 0 ? BOND_PATH : '/agent';
   // With an existing agent there is nothing left to set up here: once the wallet
   // exists the hand-off note shows briefly, then lands on the bond itself.
-  const [handoff, setHandoff] = useState(false);
-  useEffect(() => {
-    if (created && agentReady) setHandoff(true);
-  }, [created, agentReady]);
+  const handoff = created && agentReady;
   useEffect(() => {
     if (!handoff) return;
     const t = setTimeout(() => router.push(bondHref), 2600);
@@ -157,11 +128,12 @@ export function BondedOnboarding({ partnerAddress }: { partnerAddress: string | 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const ctaLabel = isConfirming
-    ? 'Creating your wallet…'
-    : state === 'sending'
-      ? 'Confirm in World App…'
-      : 'Claim your bond address';
+  const ctaLabel =
+    txPhase === 'confirming'
+      ? 'Creating your wallet…'
+      : txPhase === 'signing'
+        ? 'Confirm in World App…'
+        : 'Claim your bond address';
 
   const hint = (() => {
     if (availability.status === 'invalid') return availability.reason;
@@ -281,7 +253,7 @@ export function BondedOnboarding({ partnerAddress }: { partnerAddress: string | 
               {ctaLabel}
             </AliveCta>
 
-            {isConfirming && (
+            {txPhase === 'confirming' && (
               <p className="text-[11px] font-bold text-gray-400">
                 Waiting for the wallet to appear on-chain — this takes a few blocks.
               </p>

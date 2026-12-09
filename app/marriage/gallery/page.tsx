@@ -17,8 +17,10 @@ import { useVowNFT } from "@/lib/hooks/useVowNFT";
 import { useMilestoneNFTs } from "@/lib/hooks/useMilestoneNFTs";
 import { useMarriage } from "@/lib/marriage/context";
 import { NFTCard } from "@/app/components/marriage/NFTCard";
-import { MiniKit } from "@worldcoin/minikit-js";
-import { CONTRACT_ADDRESSES, HUMAN_BOND_ABI } from "@/lib/contracts";
+import { CONTRACT_ADDRESSES } from "@/lib/contracts";
+import { humanBondCall, useBondTx } from "@/lib/marriage/useBondTx";
+import { sendAndConfirm } from "@/lib/tx/sendAndConfirm";
+import { txBusyLabel } from "@/lib/tx/useTxRunner";
 import { USE_MOCKS } from "@/lib/config";
 import { simulateTx } from "@/lib/mocks/mockTx";
 import { META } from "@/lib/design";
@@ -53,7 +55,8 @@ function GalleryContent() {
     const fromBond = searchParams.get("bond");
     const back = fromBond ? `/bond/${fromBond}` : "/profile";
 
-    const [mintingState, setMintingState] = useState<"idle" | "sending" | "success" | "error">("idle");
+    const { run, statusOf, reset } = useBondTx<"mint">();
+    const mint = statusOf("mint");
     const [showNotAvailableModal, setShowNotAvailableModal] = useState(false);
     const [showSuccessModal, setShowSuccessModal] = useState(false);
 
@@ -67,41 +70,31 @@ function GalleryContent() {
             return;
         }
 
-        try {
-            setMintingState("sending");
-
+        const minted = await run("mint", "mint", async ({ confirming }) => {
             if (USE_MOCKS) {
                 await simulateTx(undefined, "Check & mint milestones");
-                setMintingState("success");
-                setShowSuccessModal(true);
-                return;
+                return true;
             }
+            const receipt = await sendAndConfirm(humanBondCall("manualCheckAndMint", [partner]), confirming);
+            // The call succeeds even when no anniversary is due — only a log
+            // from the milestone contract means something was actually minted.
+            const milestone = CONTRACT_ADDRESSES.MILESTONE_NFT.toLowerCase();
+            return receipt.logs.some((log) => log.address.toLowerCase() === milestone);
+        });
+        if (minted) setShowSuccessModal(true);
+        else if (minted === false) setShowNotAvailableModal(true);
+    };
 
-            const { finalPayload } = await MiniKit.commandsAsync.sendTransaction({
-                transaction: [
-                    {
-                        address: CONTRACT_ADDRESSES.HUMAN_BOND,
-                        abi: HUMAN_BOND_ABI,
-                        functionName: "manualCheckAndMint",
-                        args: [partner],
-                    },
-                ],
-            });
-
-            if (finalPayload.status === "error") {
-                // Any error means no milestones available - show friendly modal
-                setMintingState("idle");
-                setShowNotAvailableModal(true);
-                return;
-            }
-
-            setMintingState("success");
-            setShowSuccessModal(true);
-        } catch {
-            // Any error means no milestones available - show friendly modal
-            setMintingState("idle");
-            setShowNotAvailableModal(true);
-        }
+    // A revert/simulation failure means "nothing due yet"; a refusal in World
+    // App is the user's own choice. Anything else is a real error worth showing.
+    const mintError =
+        mint.state === "error" && mint.txError?.kind !== "rejected" && mint.txError?.kind !== "contract"
+            ? mint.error
+            : null;
+    const mintNothingDue = mint.state === "error" && mint.txError?.kind === "contract";
+    const closeNotAvailable = () => {
+        setShowNotAvailableModal(false);
+        reset("mint");
     };
 
     const isLoading = loadingVow || loadingMilestones;
@@ -210,12 +203,13 @@ function GalleryContent() {
                                 </div>
                                 <button
                                     onClick={handleMintMilestones}
-                                    disabled={mintingState === "sending"}
+                                    disabled={mint.state === "sending"}
                                     className="shrink-0 px-5 py-2.5 rounded-xl bg-black text-white font-anton text-[11px] uppercase tracking-[0.15em] hover:bg-gray-900 transition-colors active:scale-[0.98] disabled:opacity-50"
                                 >
-                                    {mintingState === "sending" ? "Checking…" : "Check & mint"}
+                                    {txBusyLabel(mint.phase) ?? "Check & mint"}
                                 </button>
                             </div>
+                            {mintError ? <p className="text-[11px] font-medium text-red-500">{mintError}</p> : null}
 
                             {milestones.length > 0 ? (
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
@@ -243,11 +237,11 @@ function GalleryContent() {
                 )}
             </div>
 
-            {showNotAvailableModal && (
+            {(showNotAvailableModal || mintNothingDue) && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center p-6">
                     <div
                         className="absolute inset-0 bg-black/40 backdrop-blur-md"
-                        onClick={() => setShowNotAvailableModal(false)}
+                        onClick={closeNotAvailable}
                     />
                     <div className="relative bg-white rounded-[2rem] p-7 max-w-sm w-full shadow-2xl space-y-5 animate-in fade-in zoom-in duration-300">
                         <div className="text-center space-y-2">
@@ -258,7 +252,7 @@ function GalleryContent() {
                             </p>
                         </div>
                         <button
-                            onClick={() => setShowNotAvailableModal(false)}
+                            onClick={closeNotAvailable}
                             className="w-full py-4 px-6 rounded-xl bg-black text-white font-anton text-[11px] uppercase tracking-[0.15em] hover:bg-gray-900 transition-colors active:scale-[0.98]"
                         >
                             Got it

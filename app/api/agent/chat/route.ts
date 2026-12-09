@@ -69,6 +69,18 @@ const AGENT_TOOLS = [
   },
 ] as const;
 
+const MAX_TEXT = 2000;
+const MAX_HISTORY = 40;
+
+/** Shape + size check: the body is user input and goes straight into a paid model call. */
+function parseChatBody(raw: unknown): ChatBody | null {
+  const b = raw as Partial<ChatBody> | null;
+  if (!b || typeof b !== 'object' || !b.profile || typeof b.userText !== 'string') return null;
+  if (!Array.isArray(b.facts) || !Array.isArray(b.bonds) || !Array.isArray(b.history)) return null;
+  if (b.userText.length === 0 || b.userText.length > MAX_TEXT || b.history.length > MAX_HISTORY) return null;
+  return b as ChatBody;
+}
+
 function systemPrompt(b: ChatBody): string {
   const bond = b.bonds[0];
   const wallet = bond
@@ -112,7 +124,8 @@ export async function POST(req: Request) {
   if (auth instanceof Response) return auth;
   const apiKey = process.env.ZG_ROUTER_CHAT_API_KEY ?? process.env.ZG_ROUTER_API_KEY;
   if (!apiKey) return NextResponse.json({ error: 'The agent is not configured' }, { status: 503 });
-  const body = (await req.json()) as ChatBody;
+  const body = parseChatBody(await req.json().catch(() => null));
+  if (!body) return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
 
   const res = await fetch(`${BASE_URL}/chat/completions`, {
     method: 'POST',

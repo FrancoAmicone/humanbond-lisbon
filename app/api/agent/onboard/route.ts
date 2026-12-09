@@ -60,7 +60,10 @@ export async function POST(req: Request) {
   if (!apiKey)
     return NextResponse.json({ error: 'ZG_ROUTER_(FAST_)API_KEY is not set in miniapp/.env.local' }, { status: 500 });
 
-  const body = (await req.json()) as OnboardBody;
+  const body = (await req.json().catch(() => null)) as OnboardBody | null;
+  if (!body || (body.mode !== 'react' && body.mode !== 'summary') || !Array.isArray(body.history) || body.history.length > 20) {
+    return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
+  }
 
   // First question: nothing to react to — the fixed question stands alone.
   if (body.mode === 'react' && body.history.length === 0)
