@@ -1,9 +1,12 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { MiniKit, VerificationLevel } from "@worldcoin/minikit-js";
-import { CONTRACT_ADDRESSES, HUMAN_BOND_ABI, WORLD_APP_CONFIG } from "@/lib/contracts";
+import { WORLD_APP_CONFIG } from "@/lib/contracts";
+import { humanBondCall, useBondTx } from "@/lib/marriage/useBondTx";
+import { sendAndConfirm } from "@/lib/tx/sendAndConfirm";
+import { txBusyLabel } from "@/lib/tx/useTxRunner";
 import { useMarriage } from "@/lib/marriage/context";
 import { USE_MOCKS } from "@/lib/config";
 import { simulateTx } from "@/lib/mocks/mockTx";
@@ -23,36 +26,35 @@ import {
 } from "lucide-react";
 import type { ProposalInfo } from "@/lib/hooks/useProposals";
 import { sendNotification } from "@/lib/hooks/useNotify";
-import { setBondCelebrationFlag } from "@/lib/bondCelebration";
 import { BondCelebrationOverlay } from "@/app/components/marriage/BondCelebrationOverlay";
 
 const PrenupModal = dynamic(() => import("@/app/components/marriage/PrenupModal").then(m => m.PrenupModal), { ssr: false });
 
-type CardState = "idle" | "verifying" | "sending_accept" | "sending_reject" | "confirm_reject" | "success_reject" | "error";
-type HandleResult = "accept" | "reject";
+/** World App presence never changes during a session. */
+const subscribeNever = () => () => {};
 
 function ProposalDetailCard({
     proposal,
-    onHandled,
 }: {
     proposal: ProposalInfo;
-    onHandled: (action: HandleResult) => void;
 }) {
+    const router = useRouter();
     const { address: walletAddress } = useMarriage();
     const { profile, isLoading: isProfileLoading } = useWorldProfile(proposal.proposer);
     const name = displayName(proposal.proposer, profile.username);
 
-    const [cardState, setCardState] = useState<CardState>("idle");
+    const [confirmReject, setConfirmReject] = useState(false);
     const [showPrenup, setShowPrenup] = useState(false);
-    const [error, setError] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
-    const [isWorldApp, setIsWorldApp] = useState(false);
-    // Celebration overlay — appears immediately on prenup confirm
-    const [celebratingName, setCelebratingName] = useState<string | null>(null);
-
-    useEffect(() => { setIsWorldApp(isInWorldApp()); }, []);
-
-    const isLoading = cardState === "verifying" || cardState === "sending_accept" || cardState === "sending_reject";
+    const isWorldApp = useSyncExternalStore(subscribeNever, isInWorldApp, () => false);
+    const { run, statusOf, latest } = useBondTx<"accept" | "reject">();
+    const accept = statusOf("accept");
+    const reject = statusOf("reject");
+    const isLoading = latest.state === "sending";
+    const error = latest.state === "error" ? latest.error : null;
+    // The overlay opens as soon as the prenup is confirmed and celebrates only
+    // once the accept is MINED; a failure closes it and shows the error.
+    const celebrating = accept.state === "sending" || accept.state === "success";
 
     const handleCopyAddress = async () => {
         try {
@@ -62,102 +64,45 @@ function ProposalDetailCard({
         } catch {}
     };
 
-    const handleAcceptClick = () => {
-        setError(null);
-        setShowPrenup(true);
-    };
-
-    const handlePrenupConfirm = async () => {
+    const handlePrenupConfirm = () => {
         setShowPrenup(false);
-        // Show overlay immediately (waiting phase) — tx runs behind it
-        setCelebratingName(name);
-        try {
-            setCardState("verifying");
-            setError(null);
-
+        void run("accept", "accept", async ({ confirming }) => {
             if (USE_MOCKS) {
-                setCardState("sending_accept");
                 await simulateTx("married", "Accept bond");
-                onHandled("accept");
                 return;
             }
-
             const userWallet = MiniKit.user?.walletAddress || walletAddress;
             if (!userWallet) throw new Error("Wallet not available");
-
-            const { finalPayload: verifyPayload } = await MiniKit.commandsAsync.verify({
+            const { finalPayload } = await MiniKit.commandsAsync.verify({
                 action: WORLD_APP_CONFIG.ACTIONS.ACCEPT_BOND,
                 signal: userWallet,
                 verification_level: VerificationLevel.Orb,
             });
-
-            if (verifyPayload.status === "error") {
-                const errPayload = verifyPayload as { error_code?: string };
-                throw new Error(`Verification error: ${errPayload.error_code || "cancelled"}`);
-            }
-
-            const merkleRoot = verifyPayload.merkle_root;
-            const nullifierHash = verifyPayload.nullifier_hash;
-            const proofArray = decodeProof(verifyPayload.proof);
-
-            setCardState("sending_accept");
-            const { finalPayload: txPayload } = await MiniKit.commandsAsync.sendTransaction({
-                transaction: [{
-                    address: CONTRACT_ADDRESSES.HUMAN_BOND,
-                    abi: HUMAN_BOND_ABI,
-                    functionName: "accept",
-                    args: [proposal.proposer, merkleRoot, nullifierHash, proofArray],
-                }],
-            });
-
-            if (txPayload.status === "error") {
-                const errPayload = txPayload as { error_code?: string; message?: string };
-                throw new Error(errPayload.error_code || errPayload.message || "Transaction failed");
-            }
-
-            onHandled("accept");
-            sendNotification(proposal.proposer, 'proposal_accepted');
-        } catch (err) {
-            // Hide overlay and surface error in the card
-            setCelebratingName(null);
-            setCardState("error");
-            setError(err instanceof Error ? err.message : "Something went wrong");
-        }
+            if (finalPayload.status === "error") throw new Error(`Verification error: ${finalPayload.error_code}`);
+            await sendAndConfirm(
+                humanBondCall("accept", [
+                    proposal.proposer,
+                    finalPayload.merkle_root,
+                    finalPayload.nullifier_hash,
+                    decodeProof(finalPayload.proof),
+                ]),
+                confirming,
+            );
+            void sendNotification(proposal.proposer, "proposal_accepted");
+        });
     };
 
-    const handleRejectConfirm = async () => {
-        try {
-            setCardState("sending_reject");
-            setError(null);
-
+    const handleRejectConfirm = () =>
+        void run("reject", "reject", async ({ confirming }) => {
             if (USE_MOCKS) {
                 await simulateTx("single");
-                setCardState("success_reject");
-                onHandled("reject");
                 return;
             }
+            await sendAndConfirm(humanBondCall("rejectProposal", [proposal.proposer]), confirming);
+            void sendNotification(proposal.proposer, "proposal_rejected");
+        });
 
-            const { finalPayload } = await MiniKit.commandsAsync.sendTransaction({
-                transaction: [{
-                    address: CONTRACT_ADDRESSES.HUMAN_BOND,
-                    abi: HUMAN_BOND_ABI,
-                    functionName: "rejectProposal",
-                    args: [proposal.proposer],
-                }],
-            });
-
-            if (finalPayload.status === "error") throw new Error("Transaction failed");
-
-            setCardState("success_reject");
-            onHandled("reject");
-            sendNotification(proposal.proposer, 'proposal_rejected');
-        } catch (err) {
-            setCardState("error");
-            setError(err instanceof Error ? err.message : "Failed to reject proposal");
-        }
-    };
-
-    if (cardState === "success_reject") {
+    if (reject.state === "success") {
         return (
             <div className="bg-gray-100 border border-gray-200 rounded-[2rem] p-6 text-center space-y-2 animate-in fade-in duration-500">
                 <XCircle size={28} className="text-gray-400 mx-auto" />
@@ -221,12 +166,12 @@ function ProposalDetailCard({
                 )}
 
                 {/* Actions */}
-                {cardState === "confirm_reject" ? (
+                {confirmReject ? (
                     <div className="space-y-2 animate-in fade-in duration-200">
                         <p className="text-xs text-gray-500 font-medium text-center">Reject this proposal? This cannot be undone.</p>
                         <div className="flex gap-2">
                             <button
-                                onClick={() => setCardState("idle")}
+                                onClick={() => setConfirmReject(false)}
                                 className="flex-1 py-3 rounded-2xl text-xs font-bold text-gray-500 bg-gray-50 hover:bg-gray-100 transition-all"
                             >
                                 Cancel
@@ -236,33 +181,28 @@ function ProposalDetailCard({
                                 disabled={isLoading}
                                 className="flex-1 py-3 rounded-2xl text-xs font-black text-white bg-red-500 hover:bg-red-600 transition-all active:scale-[0.98] disabled:opacity-50"
                             >
-                                {isLoading ? "Processing..." : "Confirm Reject"}
+                                {txBusyLabel(reject.phase) ?? "Confirm Reject"}
                             </button>
                         </div>
                     </div>
                 ) : (
                     <div className="flex gap-3">
                         <button
-                            onClick={() => setCardState("confirm_reject")}
+                            onClick={() => setConfirmReject(true)}
                             disabled={isLoading}
                             className="flex-1 py-3.5 rounded-2xl text-xs font-black text-red-400 border border-red-100 hover:bg-red-50 hover:text-red-500 transition-all active:scale-[0.98] disabled:opacity-40"
                         >
                             Reject
                         </button>
                         <button
-                            onClick={handleAcceptClick}
+                            onClick={() => setShowPrenup(true)}
                             disabled={isLoading}
                             className="flex-[2] py-3.5 rounded-2xl text-xs font-black text-white bg-gray-900 hover:bg-black transition-all active:scale-[0.98] disabled:opacity-50 flex items-center justify-center gap-2 shadow-lg shadow-gray-200"
                         >
-                            {cardState === "verifying" ? (
+                            {accept.state === "sending" ? (
                                 <>
                                     <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                    <span>Verifying...</span>
-                                </>
-                            ) : cardState === "sending_accept" ? (
-                                <>
-                                    <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                    <span>Signing...</span>
+                                    <span>{txBusyLabel(accept.phase)}</span>
                                 </>
                             ) : (
                                 <>
@@ -277,17 +217,16 @@ function ProposalDetailCard({
 
             <PrenupModal
                 isOpen={showPrenup}
-                onClose={() => { setShowPrenup(false); setCardState("idle"); }}
+                onClose={() => setShowPrenup(false)}
                 onConfirm={handlePrenupConfirm}
                 title="Binding Agreement"
             />
 
-            {/* Celebration overlay — appears immediately, tx runs behind it */}
-            {celebratingName !== null && (
+            {celebrating && (
                 <BondCelebrationOverlay
-                    isReady={false}
-                    partnerName={celebratingName}
-                    onComplete={() => {}}
+                    isReady={accept.state === "success"}
+                    partnerName={name}
+                    onComplete={() => router.replace("/home")}
                 />
             )}
         </>
@@ -299,42 +238,7 @@ export default function ProposalsPage() {
     const {
         incomingProposals,
         isProposalsLoading: isLoading,
-        refetchProposals: refetch,
-        refetchDashboard,
     } = useMarriage();
-    const [handledProposers, setHandledProposers] = useState<Set<string>>(new Set());
-
-    const visibleProposals = incomingProposals.filter(
-        p => !handledProposers.has(p.proposer.toLowerCase())
-    );
-
-    // Clean up handled set once on-chain data confirms the proposals are gone.
-    // Functional setState keyed off incomingProposals is intentional here; the
-    // update is a no-op when nothing changed, so it can't loop.
-    useEffect(() => {
-        if (handledProposers.size === 0) return;
-        const currentProposers = new Set(incomingProposals.map(p => p.proposer.toLowerCase()));
-        setHandledProposers(prev => {
-            const stillNeeded = new Set([...prev].filter(p => currentProposers.has(p)));
-            return stillNeeded.size < prev.size ? stillNeeded : prev;
-        });
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [incomingProposals]);
-
-    const handleProposalHandled = (proposer: string, action: HandleResult) => {
-        setHandledProposers(prev => new Set([...prev, proposer.toLowerCase()]));
-
-        if (action === "accept") {
-            setBondCelebrationFlag();
-            void refetchDashboard();
-            void refetch();
-            router.replace("/home");
-            return;
-        }
-
-        setTimeout(() => refetch(), 2000);
-    };
-
     return (
         <main className="min-h-screen bg-[#E8E8E8] pb-24">
             {/* Slim back row */}
@@ -359,7 +263,7 @@ export default function ProposalsPage() {
                         <div className="animate-spin rounded-full h-12 w-12 border-4 border-gray-200 border-t-black" />
                         <p className="text-sm text-gray-500 font-medium">Loading proposals...</p>
                     </div>
-                ) : visibleProposals.length === 0 ? (
+                ) : incomingProposals.length === 0 ? (
                     <div className="p-12 bg-white rounded-[2rem] border border-gray-100 shadow-sm text-center space-y-4 animate-in fade-in duration-500">
                         <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mx-auto">
                             <Users size={32} className="text-gray-200" />
@@ -372,11 +276,10 @@ export default function ProposalsPage() {
                         </div>
                     </div>
                 ) : (
-                    visibleProposals.map((proposal, index) => (
+                    incomingProposals.map((proposal, index) => (
                         <ProposalDetailCard
                             key={`${proposal.proposer}-${index}`}
                             proposal={proposal}
-                            onHandled={(action) => handleProposalHandled(proposal.proposer, action)}
                         />
                     ))
                 )}

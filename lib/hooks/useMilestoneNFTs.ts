@@ -6,6 +6,7 @@ import { wagmiConfig } from '@/lib/wagmi/config';
 import { parseTokenMetadata, type TokenMetadata } from '@/lib/utils/parseTokenMetadata';
 import { USE_MOCKS } from '@/lib/config';
 import { getMockMilestones } from '@/lib/mocks';
+import { marriageQueryKeys } from '@/lib/marriage/queries';
 
 export type MilestoneNFTData = {
     tokenId: bigint;
@@ -32,12 +33,8 @@ async function fetchSingleMilestone(tokenId: bigint): Promise<MilestoneNFTData> 
         }) as Promise<string>,
     ]);
 
-    let metadata: TokenMetadata = {};
-    try {
-        metadata = await parseTokenMetadata(tokenURI);
-    } catch (e) {
-        console.error(`Failed to fetch metadata for milestone token ${tokenId}:`, e);
-    }
+    // Unreachable metadata still leaves a card worth showing.
+    const metadata: TokenMetadata = await parseTokenMetadata(tokenURI).catch(() => ({}));
 
     return { tokenId, year, tokenURI, metadata };
 }
@@ -87,7 +84,7 @@ export function useMilestoneNFTs() {
     const { address, isConnected } = useWalletAuth();
 
     const { data, isLoading, error } = useQuery({
-        queryKey: ['milestoneNFTs', address],
+        queryKey: marriageQueryKeys.milestoneNFTs(address),
         queryFn: () => (USE_MOCKS ? getMockMilestones() : fetchAllMilestones(address as `0x${string}`)),
         enabled: USE_MOCKS || (isConnected && !!address),
         staleTime: 60_000,

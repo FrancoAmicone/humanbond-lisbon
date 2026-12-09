@@ -1,155 +1,220 @@
 /**
- * Purpose: Custom hook for World App wallet authentication
- * Uses MiniKit walletAuth command to get wallet address
- * 
- * For ON-CHAIN verification, we don't need to verify SIWE signature on backend.
- * We just use walletAuth to get the user's wallet address from World App.
+ * Purpose: World App wallet authentication (SIWE), verified server-side.
+ *
+ * Flow:
+ *   1. GET  /api/auth/nonce  → server-issued nonce (also pinned in an httpOnly cookie)
+ *   2. MiniKit walletAuth    → user signs the SIWE message in World App
+ *   3. POST /api/auth/siwe   → server verifies signature + nonce, sets the session cookie
+ *
+ * The wallet only counts as connected once the server has verified it. Every
+ * authenticated API route (/api/notify, /api/agent/*) relies on that session
+ * cookie, never on an address sent by the client.
+ *
+ * In mock mode (NEXT_PUBLIC_USE_MOCKS=1) the server round-trips are skipped and
+ * the hook behaves as before.
  */
 
 'use client'
 
 import { useState, useCallback, useEffect } from 'react'
-import { MiniKit } from '@worldcoin/minikit-js'
+import { create } from 'zustand'
+import { MiniKit, type MiniAppWalletAuthSuccessPayload } from '@worldcoin/minikit-js'
 import { isInWorldApp } from './initMiniKit'
 import { useAuthStore } from '@/state/authStore'
+import { USE_MOCKS } from '@/lib/config'
+
+/** Must match SIWE_STATEMENT in lib/server/siwe.ts. */
+const SIWE_STATEMENT = 'Connect to HumanBond'
+
+type SessionStatus = 'unknown' | 'checking' | 'valid' | 'none'
 
 /**
- * Generate a simple nonce for walletAuth
- * We don't need to verify it on backend for on-chain verification
+ * Shared (non-persisted) view of the server session, so every mounted
+ * useWalletAuth agrees and the session is checked once per page load.
  */
-const generateNonce = (): string => {
-  return Math.random().toString(36).substring(2, 15) + 
-         Math.random().toString(36).substring(2, 15)
+const useServerSession = create<{ status: SessionStatus; address: string | null }>(() => ({
+  status: 'unknown',
+  address: null,
+}))
+
+let sessionCheck: Promise<void> | null = null
+let autoConnectAttempted = false
+
+const sameAddress = (a: string | null | undefined, b: string | null | undefined) =>
+  !!a && !!b && a.toLowerCase() === b.toLowerCase()
+
+function checkServerSession(): Promise<void> {
+  if (sessionCheck) return sessionCheck
+  useServerSession.setState({ status: 'checking' })
+  sessionCheck = fetch('/api/auth/session', { credentials: 'same-origin', cache: 'no-store' })
+    .then(async (res) => {
+      const data = (await res.json().catch(() => ({}))) as { address?: string | null }
+      const address = res.ok && data.address ? data.address : null
+      useServerSession.setState({ status: address ? 'valid' : 'none', address })
+
+      // A persisted wallet the server does not vouch for is not connected.
+      // Cleared directly (not via clearWallet) so this is not mistaken for a
+      // manual disconnect and the user can be auto-reconnected.
+      const stored = useAuthStore.getState().walletAddress
+      if (stored && !sameAddress(stored, address)) {
+        useAuthStore.setState({ walletAddress: null })
+      }
+    })
+    .catch(() => {
+      useServerSession.setState({ status: 'none', address: null })
+    })
+  return sessionCheck
 }
 
 /**
  * Custom hook for wallet authentication
- * 
- * For ON-CHAIN verification, backend SIWE verification is NOT needed.
- * The smart contract verifies the World ID proof directly.
- * 
+ *
  * Usage:
  * ```tsx
  * const { address, isConnected, connect, disconnect } = useWalletAuth()
  * ```
  */
 export const useWalletAuth = () => {
-  // Get wallet address from Zustand store (persisted)
   const { walletAddress, setWalletAddress, clearWallet, manuallyDisconnected } = useAuthStore()
-  
-  // Local loading/error state
+  const sessionStatus = useServerSession((s) => s.status)
+  const sessionAddress = useServerSession((s) => s.address)
+
   const [isConnecting, setIsConnecting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  /**
-   * Check if MiniKit.user has wallet address on mount
-   * This can be available if user already authenticated in this session
-   * BUT only if user didn't manually disconnect
-   */
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    
-    // Don't auto-reconnect if user manually disconnected
-    if (manuallyDisconnected) {
-      console.log('🚫 Skipping auto-reconnect: user manually disconnected')
-      return
-    }
-
-    const timer = setTimeout(() => {
-      // Check if wallet is already available from previous session/action
-      if (isInWorldApp() && MiniKit.user?.walletAddress && !walletAddress) {
-        setWalletAddress(MiniKit.user.walletAddress)
-        console.log('✅ Auto-detected wallet from MiniKit.user:', MiniKit.user.walletAddress)
-      }
-    }, 500)
-
-    return () => clearTimeout(timer)
-  }, [walletAddress, setWalletAddress, manuallyDisconnected])
-
-  /**
-   * Connect wallet using MiniKit walletAuth command
-   * No backend SIWE verification needed for on-chain verification
-   */
   const connect = useCallback(async () => {
     setIsConnecting(true)
     setError(null)
 
+    const fail = (errorMsg: string) => {
+      setIsConnecting(false)
+      setError(errorMsg)
+      return { success: false as const, error: errorMsg }
+    }
+
     try {
-      // Check if running in World App
       if (!isInWorldApp()) {
-        const errorMsg = 'This app must be opened in World App'
-        setIsConnecting(false)
-        setError(errorMsg)
-        return { success: false, error: errorMsg }
+        return fail('This app must be opened in World App')
       }
 
-      // Check if already have wallet from MiniKit.user
-      if (MiniKit.user?.walletAddress) {
+      // Mock mode: no backend session, trust MiniKit as before.
+      if (USE_MOCKS && MiniKit.user?.walletAddress) {
         setWalletAddress(MiniKit.user.walletAddress)
         setIsConnecting(false)
-        return { success: true, address: MiniKit.user.walletAddress }
+        return { success: true as const, address: MiniKit.user.walletAddress }
       }
 
-      // Generate a simple nonce (we won't verify it on backend)
-      const nonce = generateNonce()
+      // 1. Server-issued nonce (alphanumeric, no hyphens — MiniKit 2 compatible).
+      let nonce: string
+      if (USE_MOCKS) {
+        nonce = crypto.randomUUID().replace(/-/g, '')
+      } else {
+        const nonceRes = await fetch('/api/auth/nonce', { credentials: 'same-origin', cache: 'no-store' })
+        const nonceData = (await nonceRes.json().catch(() => ({}))) as { nonce?: string }
+        if (!nonceRes.ok || !nonceData.nonce) return fail('Could not start wallet sign-in')
+        nonce = nonceData.nonce
+      }
 
-      // Request wallet authentication from MiniKit
-      // This prompts the user to approve in World App
+      // 2. User signs in World App.
       const { finalPayload } = await MiniKit.commandsAsync.walletAuth({
         nonce,
         requestId: '0',
         expirationTime: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
         notBefore: new Date(Date.now() - 60 * 1000), // 1 minute ago
-        statement: 'Connect to HumanBond',
+        statement: SIWE_STATEMENT,
       })
 
-      // Check if user cancelled or error occurred
       if (finalPayload.status === 'error') {
-        const errorMessage = 'Wallet connection cancelled or failed'
-        setIsConnecting(false)
-        setError(errorMessage)
-        return { success: false, error: errorMessage }
+        return fail('Wallet connection cancelled or failed')
+      }
+      if (!finalPayload.address) {
+        return fail('No wallet address received')
       }
 
-      // Get address from payload
-      // Note: For on-chain verification, we trust the address from World App
-      // The actual verification happens on-chain with the World ID proof
-      const address = finalPayload.address
-
-      if (!address) {
-        const errorMessage = 'No wallet address received'
-        setIsConnecting(false)
-        setError(errorMessage)
-        return { success: false, error: errorMessage }
+      // 3. Server verifies the SIWE signature and issues the session cookie.
+      let address = finalPayload.address
+      if (!USE_MOCKS) {
+        const verifyRes = await fetch('/api/auth/siwe', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ payload: finalPayload as MiniAppWalletAuthSuccessPayload }),
+        })
+        const verifyData = (await verifyRes.json().catch(() => ({}))) as { ok?: boolean; address?: string }
+        if (!verifyRes.ok || !verifyData.ok || !verifyData.address) {
+          useServerSession.setState({ status: 'none', address: null })
+          return fail('Wallet signature could not be verified')
+        }
+        address = verifyData.address
+        useServerSession.setState({ status: 'valid', address })
       }
 
-      // Success! Save wallet address to Zustand (persisted)
       setWalletAddress(address)
       setIsConnecting(false)
       setError(null)
-
-      console.log('✅ Wallet connected via walletAuth:', address)
-      return { success: true, address }
-
+      return { success: true as const, address }
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Wallet connection failed'
-      setIsConnecting(false)
-      setError(errorMessage)
-      return { success: false, error: errorMessage }
+      return fail(err instanceof Error ? err.message : 'Wallet connection failed')
     }
   }, [setWalletAddress])
 
-  /**
-   * Disconnect wallet
-   */
+  // On mount: learn whether the server already holds a session for this browser.
+  useEffect(() => {
+    if (typeof window === 'undefined' || USE_MOCKS) return
+    void checkServerSession()
+  }, [])
+
+  // Session verified on the server but not (yet) in the persisted store — e.g.
+  // the store was cleared on another tab. The server is the source of truth.
+  useEffect(() => {
+    if (USE_MOCKS || manuallyDisconnected) return
+    if (sessionStatus === 'valid' && sessionAddress && !sameAddress(walletAddress, sessionAddress)) {
+      setWalletAddress(sessionAddress)
+    }
+  }, [sessionStatus, sessionAddress, walletAddress, manuallyDisconnected, setWalletAddress])
+
+  // No valid session: replaces the old silent MiniKit.user auto-detect with a
+  // real (verified) sign-in, once per page load, unless the user disconnected.
+  useEffect(() => {
+    if (typeof window === 'undefined' || manuallyDisconnected) return
+
+    if (USE_MOCKS) {
+      const timer = setTimeout(() => {
+        if (isInWorldApp() && MiniKit.user?.walletAddress && !walletAddress) {
+          setWalletAddress(MiniKit.user.walletAddress)
+        }
+      }, 500)
+      return () => clearTimeout(timer)
+    }
+
+    if (sessionStatus !== 'none' || autoConnectAttempted) return
+    const timer = setTimeout(() => {
+      if (autoConnectAttempted || !isInWorldApp()) return
+      // Only users who had connected before (MiniKit knows their wallet) get
+      // the automatic prompt; first-timers use the Connect button.
+      if (!MiniKit.user?.walletAddress) return
+      autoConnectAttempted = true
+      void connect()
+    }, 500)
+    return () => clearTimeout(timer)
+  }, [sessionStatus, walletAddress, manuallyDisconnected, setWalletAddress, connect])
+
   const disconnect = useCallback(() => {
     clearWallet()
     setError(null)
+    if (!USE_MOCKS) {
+      useServerSession.setState({ status: 'none', address: null })
+      void fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {})
+    }
   }, [clearWallet])
 
+  const isConnected = USE_MOCKS
+    ? !!walletAddress
+    : !!walletAddress && sessionStatus === 'valid' && sameAddress(walletAddress, sessionAddress)
+
   return {
-    address: walletAddress,
-    isConnected: !!walletAddress,
+    address: isConnected ? walletAddress : null,
+    isConnected,
     isConnecting,
     error,
     connect,

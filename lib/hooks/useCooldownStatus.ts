@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { CONTRACT_ADDRESSES, HUMAN_BOND_ABI } from '@/lib/contracts';
 import { readContract } from '@wagmi/core';
 import { wagmiConfig } from '@/lib/wagmi/config';
+import { marriageQueryKeys } from '@/lib/marriage/queries';
 
 export type CooldownStatus = {
     lastDissolutionTs: bigint;
@@ -36,7 +37,7 @@ async function fetchCooldownStatus(address: `0x${string}`): Promise<CooldownStat
 
 export function useCooldownStatus(address?: `0x${string}` | null, isBonded?: boolean) {
     const { data, isLoading, error, refetch } = useQuery({
-        queryKey: ['cooldownStatus', address],
+        queryKey: marriageQueryKeys.cooldown(address),
         queryFn: () => fetchCooldownStatus(address as `0x${string}`),
         enabled: !!address && !isBonded,
         staleTime: 30_000,

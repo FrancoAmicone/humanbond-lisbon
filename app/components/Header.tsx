@@ -37,12 +37,7 @@ export function Header() {
    * Handle connect button click
    */
   const handleConnect = async () => {
-    const result = await connect();
-    if (result.success) {
-      console.log('✅ Wallet connected:', result.address);
-    } else {
-      console.error('❌ Connection failed:', result.error);
-    }
+    await connect();
   };
 
   // Don't render wallet section until mounted (prevents hydration mismatch)

@@ -6,6 +6,7 @@ import { wagmiConfig } from '@/lib/wagmi/config';
 import { parseTokenMetadata, type TokenMetadata } from '@/lib/utils/parseTokenMetadata';
 import { USE_MOCKS } from '@/lib/config';
 import { getMockVowNFTs } from '@/lib/mocks';
+import { marriageQueryKeys } from '@/lib/marriage/queries';
 
 export type VowNFTData = {
     tokenId: bigint;
@@ -22,16 +23,10 @@ async function fetchSingleBondNFT(tokenId: bigint): Promise<VowNFTData | null> {
             args: [tokenId],
         }) as string;
 
-        let metadata: TokenMetadata = {};
-        try {
-            metadata = await parseTokenMetadata(tokenURI);
-        } catch {
-            console.error(`Failed to fetch metadata for bond token ${tokenId}`);
-        }
-
+        // Unreachable metadata still leaves a card worth showing.
+        const metadata: TokenMetadata = await parseTokenMetadata(tokenURI).catch(() => ({}));
         return { tokenId, tokenURI, metadata };
-    } catch (e) {
-        console.error(`Failed to fetch bond token ${tokenId}`, e);
+    } catch {
         return null;
     }
 }
@@ -84,7 +79,7 @@ export function useVowNFT() {
     const { address, isConnected } = useWalletAuth();
 
     const { data, isLoading, error } = useQuery({
-        queryKey: ['bondNFTs', address],
+        queryKey: marriageQueryKeys.bondNFTs(address),
         queryFn: () => (USE_MOCKS ? getMockVowNFTs() : fetchAllBondNFTs(address as `0x${string}`)),
         enabled: USE_MOCKS || (isConnected && !!address),
         staleTime: 60_000,

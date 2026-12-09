@@ -65,7 +65,7 @@ type MockVaultState = {
 
 const initialState = {
   isCreated: true,
-  ensLabel: 'ana-bruno' as string | null,
+  ensLabel: 'ben-alice' as string | null,
   balance: BigInt(1_000_000_000), // 1000 USDC
   spends: [] as VaultSpend[],
   freeWindowStart: 0,

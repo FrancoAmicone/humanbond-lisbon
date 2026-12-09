@@ -15,6 +15,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useMockStore } from "./mockStore";
 import { SCENARIOS, type Scenario } from "./scenarios";
 import { useMockVaultStore, MOCK_VAULT } from "./vaultStore";
+import { BOND_ID, BOND_PATH } from "@/lib/agent/bondRoute";
 import { formatUsdc, shortAddress } from "@/lib/vault/usdc";
 import { useAgentStore, DISSOLUTION_DELAY_MS } from "@/lib/agent/agentStore";
 import { useNow } from "@/lib/hooks/useNow";
@@ -34,8 +35,7 @@ export function MockScenarioPanel() {
   // wait, past the 3 days, and dissolved. Nobody waits 72h to see a screen.
   const bonds = useAgentStore((s) => s.bonds);
   const dissolutions = useAgentStore((s) => s.dissolutions);
-  const [endBondId, setEndBondId] = useState("alice");
-  const endBond = bonds.find((b) => b.id === endBondId) ?? bonds[0];
+  const endBond = bonds.find((b) => b.id === BOND_ID);
   const endDissolution = endBond ? dissolutions[endBond.id] : undefined;
   // The panel has to know whether the delay elapsed, and that answer changes
   // with the clock — so it ticks instead of reading Date.now() during render.
@@ -49,26 +49,17 @@ export function MockScenarioPanel() {
   // source of truth for the same flag — the trap `dissolutionPending` was.
   const agentReady = useAgentStore((s) => s.agentReady);
   const answers = useAgentStore((s) => s.answers);
-  const importedSources = useAgentStore((s) => s.importedSources);
   const answeredCount = Object.keys(answers).length;
 
   /** Back to "bonded, but the agent was never trained" — the gate before the bond. */
   const untrainAgent = () => {
-    useAgentStore.setState({
-      agentReady: false,
-      bornPending: false,
-      step: 0,
-      answers: {},
-      askedIds: [],
-      importedSources: [],
-      messages: [],
-    });
+    useAgentStore.setState({ agentReady: false, answers: {}, messages: [], pendingAgentSpend: null });
     router.push("/home");
   };
 
   /** Skip the interview — the agent exists and the bond opens. */
   const trainAgent = () => {
-    useAgentStore.setState({ agentReady: true, bornPending: false });
+    useAgentStore.setState({ agentReady: true });
   };
 
   /** Back-date the open request so the delay has elapsed → the finalize state. */
@@ -123,9 +114,7 @@ export function MockScenarioPanel() {
           : MOCK_VAULT.SELF;
       vault.setActingAs(approver);
     }
-    // The bond dashboard is where pending money lives now — not the legacy
-    // /vault screen, which nothing in the current flow links to.
-    router.push(`/bond/${useAgentStore.getState().defaultBondId}`);
+    router.push(BOND_PATH);
   };
 
   return (
@@ -200,16 +189,8 @@ export function MockScenarioPanel() {
                 <button
                   onClick={() => {
                     select("married");
-                    const s = useAgentStore.getState();
-                    useAgentStore.setState({
-                      agentReady: true,
-                      answers: {
-                        ...s.answers,
-                        name: s.answers.name ?? { id: null, text: "Ben" },
-                        threshold: s.answers.threshold ?? { id: "t200", text: "Over €200" },
-                      },
-                    });
-                    router.push("/bond/alice");
+                    useAgentStore.setState({ agentReady: true });
+                    router.push(BOND_PATH);
                   }}
                   className="text-left text-[11px] font-bold px-3 py-2 rounded-lg bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 transition-colors"
                 >
@@ -249,7 +230,7 @@ export function MockScenarioPanel() {
                     </button>
                   </div>
                   <p className="text-[9px] text-white/30 px-1 leading-relaxed">
-                    Switch to &quot;Partner&quot; to see Approve on /vault, or use the deep link below.
+                    Switch to &quot;Partner&quot; to see Approve on the bond page, or use the deep link below.
                   </p>
                 </div>
 
@@ -328,7 +309,7 @@ export function MockScenarioPanel() {
                   <p className="text-[11px] font-bold text-white">
                     {agentReady
                       ? "Trained · the bond opens"
-                      : answeredCount > 0 || importedSources.length > 0
+                      : answeredCount > 0
                         ? `Interview in progress · ${answeredCount}/7 answered`
                         : "Not trained · bond is gated"}
                   </p>
@@ -364,27 +345,6 @@ export function MockScenarioPanel() {
                   >
                     → Open the agent chat
                   </button>
-                  {agentReady && (
-                    <button
-                      onClick={() => {
-                        // The agents negotiate a shared spend and hand it to the
-                        // humans — it must surface on the bond, not only in chat.
-                        const s = useAgentStore.getState();
-                        const b = s.bonds.find((x) => x.id === s.defaultBondId);
-                        s.proposeShared(
-                          "Anniversary dinner",
-                          "restaurant.eth",
-                          120,
-                          "Both calendars were free — table for two, Saturday",
-                          b ? { id: b.id, partner: b.partner } : undefined,
-                        );
-                        router.push(`/bond/${s.defaultBondId}`);
-                      }}
-                      className="text-left text-[11px] font-bold px-3 py-2 rounded-lg bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 transition-colors"
-                    >
-                      → Agent proposes a shared spend
-                    </button>
-                  )}
                 </div>
 
                 <p className="text-[9px] text-white/30 px-1 leading-relaxed">
@@ -395,26 +355,6 @@ export function MockScenarioPanel() {
               </div>
             ) : (
               <div className="p-2 flex flex-col gap-2">
-                {/* Which bond we are ending — the inheritance one by default. */}
-                <div className="space-y-1">
-                  <p className="text-[9px] uppercase tracking-widest text-white/40 px-1">Bond</p>
-                  <div className="flex gap-1">
-                    {bonds.map((b) => (
-                      <button
-                        key={b.id}
-                        onClick={() => setEndBondId(b.id)}
-                        className={`flex-1 text-[10px] font-bold px-2 py-2 rounded-lg transition-colors ${
-                          endBond?.id === b.id
-                            ? "bg-amber-500 text-black"
-                            : "bg-white/5 text-white/70 hover:bg-white/10"
-                        }`}
-                      >
-                        {b.partner}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
                 <div className="px-1 py-1 space-y-0.5 border-t border-white/10 pt-2">
                   <p className="text-[9px] uppercase tracking-widest text-white/40">State</p>
                   <p className="text-[11px] font-bold text-white">
@@ -477,7 +417,7 @@ export function MockScenarioPanel() {
                 </div>
 
                 <p className="text-[9px] text-white/30 px-1 leading-relaxed">
-                  The exit lives at the bottom of /bond/{endBond?.id ?? "alice"}. Requesting as{" "}
+                  The exit lives at the bottom of {BOND_PATH}. Requesting as{" "}
                   {endBond?.partner ?? "the partner"} is the case with no cancel button — leaving is
                   never gated.
                 </p>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { AlertCircle, Send, Users, Wallet, Zap } from "lucide-react";
+import { AlertCircle, Check, Send, Users, Wallet, Zap } from "lucide-react";
 import {
     Dialog,
     DialogContent,
@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { formatUsdc, parseUsdc } from "@/lib/vault/usdc";
 import type { BondVault } from "@/lib/vault/types";
-import type { TxState } from "@/lib/hooks/useVaultActions";
+import type { ProposeOutcome, TxPhase, TxState } from "@/lib/hooks/useVaultActions";
 import { TxErrorNotice } from "@/app/components/TxErrorNotice";
 import type { FriendlyTxError } from "@/lib/worldcoin/txErrors";
 import { useResolveRecipient } from "@/lib/hooks/useResolveRecipient";
@@ -23,15 +23,20 @@ interface SendFundsFormProps {
     vault: BondVault;
     partnerName: string;
     txState: TxState;
+    /** Finer than txState: "signing" in World App vs "confirming" on-chain. Optional for older callers. */
+    txPhase?: TxPhase;
     error: string | null;
     /** Rich, actionable version of a failed transaction (gas, rejection, …). Preferred over `error`. */
     txError?: FriendlyTxError | null;
-    /** Resolves true when the payment went through. */
+    /**
+     * Resolves truthy once the transaction is CONFIRMED on-chain — an outcome
+     * (executed now vs waiting for the partner) when the caller has one.
+     */
     onSend: (
         to: `0x${string}`,
         amount: bigint,
         willExecuteImmediately: boolean,
-    ) => Promise<boolean>;
+    ) => Promise<boolean | ProposeOutcome | null>;
     onReset?: () => void;
 }
 
@@ -41,6 +46,7 @@ export function SendFundsForm({
     vault,
     partnerName,
     txState,
+    txPhase,
     error,
     txError,
     onSend,
@@ -48,6 +54,8 @@ export function SendFundsForm({
 }: SendFundsFormProps) {
     const [recipient, setRecipient] = useState("");
     const [amountInput, setAmountInput] = useState("");
+    // Confirmed result, shown for a beat before the sheet closes.
+    const [done, setDone] = useState<"sent" | "requested" | null>(null);
 
     const amount = useMemo(() => parseUsdc(amountInput), [amountInput]);
     // A bond has a name people can be told — the field takes it, not just 0x.
@@ -62,7 +70,8 @@ export function SendFundsForm({
         return withinThreshold && withinBudget ? ("instant" as const) : ("needs_approval" as const);
     }, [amount, vault.balance, vault.smallSpendThreshold, vault.remainingFreeAllowance]);
 
-    const isSending = txState === "sending";
+    const isSending = txState === "sending" || done !== null;
+    const isConfirming = txPhase === "confirming";
     const canSubmit = recipientValid && amount !== null && preview !== "insufficient" && !isSending;
 
     // Cleanup lives in the handler, not an effect: closing the sheet is a
@@ -71,10 +80,16 @@ export function SendFundsForm({
         if (!canSubmit || amount === null) return;
         const sent = await onSend(resolved.address!, amount, preview === "instant");
         if (!sent) return; // keep the form filled so they can retry
-        setRecipient("");
-        setAmountInput("");
-        onOpenChange(false);
-        onReset?.();
+        // The receipt is the authority on whether it moved now; the preview is the fallback.
+        const executed = typeof sent === "object" ? sent.executed : preview === "instant";
+        setDone(executed ? "sent" : "requested");
+        setTimeout(() => {
+            setDone(null);
+            setRecipient("");
+            setAmountInput("");
+            onOpenChange(false);
+            onReset?.();
+        }, 1200);
     };
 
     const handleOpenChange = (next: boolean) => {
@@ -244,10 +259,15 @@ export function SendFundsForm({
                         disabled={!canSubmit}
                         className="w-full py-4 px-6 rounded-2xl text-sm font-bold text-white bg-gray-900 hover:bg-black transition-all active:scale-[0.98] disabled:opacity-40 disabled:active:scale-100 flex items-center justify-center gap-2"
                     >
-                        {isSending ? (
+                        {done ? (
+                            <>
+                                <Check size={18} />
+                                <span>{done === "sent" ? "Sent" : `Request sent to ${partnerName}`}</span>
+                            </>
+                        ) : isSending ? (
                             <>
                                 <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                <span>Confirm in wallet…</span>
+                                <span>{isConfirming ? "Confirming on-chain…" : "Confirm in wallet…"}</span>
                             </>
                         ) : (
                             <>

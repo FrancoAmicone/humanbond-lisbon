@@ -25,27 +25,22 @@ For local testing with World App, use ngrok to expose the dev server — the con
 - **UI:** Tailwind CSS v4, shadcn/ui (new-york style), lucide-react icons
 - **Data Fetching:** TanStack React Query
 
-### Smart Contracts (Worldchain Mainnet) — V5
+### Smart Contracts (Worldchain Mainnet)
 Addresses in `lib/contracts/index.ts`, vault layer in `lib/contracts/vault.ts`, ENS registrar in
-`lib/contracts/registrar.ts`. Deployed 2026-07-24 — see `contracts/DEPLOYMENT-v5.md` for verification.
-- **HumanBond Proxy** `0x7822e66B3597424424AA62d765E29eC89b9fD541` — always use this address for txs (UUPS proxy)
-- **BondNFT** `0x95deecB32F60B8b5BE45cd9F2c3D44ED8579Ad3e` — soulbound bond certificate NFTs
-- **MilestoneNFT** `0xe308AdC4bb0a39A6266D79f25Ac0BCbDA252cDBE` — yearly anniversary NFTs
-- **TIME Token** `0x8d292a670a41923CE99Ac9bc11EF8FFB87a04E84` — rewards token
-- **BondVaultModule** `0xb94d2178c6530899a9b275A2b1F9663d4B4F2d65` — shared-wallet entrypoint
-- **HumanBondRegistrar** `0xEea00940991d31b7a39c0A24BD8fcf259aAC839A` — ENS subname registrar
+`lib/contracts/registrar.ts`. The hardcoded defaults are the **live deployment** whitelisted under
+the World App `HumanBondMultisig` (`app_925d0aaa3d9464e5d61690d94a68b401`), ENS parent
+`humandbond.eth` — verified on-chain 2026-08-02 (see the header comment in `lib/contracts/index.ts`).
+- **HumanBond Proxy** `0x7A9cE44218EFe38E9a98c9a01453aAa3A05bFC82` — always use this address for txs (UUPS proxy)
+- **BondNFT** `0xb3E3B17f7c820F742935f26956474252390c369b` — soulbound bond certificate NFTs
+- **MilestoneNFT** `0x676db63968F70A952d08dC321CAB020a96Ab178c` — yearly anniversary NFTs
+- **TIME Token** `0x5A2beFadd1541e2133b96CcFf4136093047A1aE9` — rewards token
+- **BondVaultModule** `0x86a2b943c17A9d1EA8C86ec45C2e7650BDdE1617` — shared-wallet entrypoint
+- **HumanBondRegistrar** `0x32daDB84eA905396e0FD3329D44965c4A09a1944` — ENS subname registrar
 
-World App config: App ID `app_bfc3261816aeadc589f9c6f80a98f5df` (production), actions: `propose-bond`, `accept-bond`.
-
-### Environment switching (production ⇄ test)
-
-The addresses/app_id/ENS parent above are the **production defaults, hardcoded** in
-`lib/contracts/index.ts`, `vault.ts`, `registrar.ts`. Every one is overridable by a `NEXT_PUBLIC_*`
-env var (see the `?? '0x…'` fallbacks). The **TEST** environment (app `HumanBondMultisig`
-`app_925d0aaa…`, ENS `humandbond.eth`, separate contract set deployed 2026-07-25) is selected by
-the block in `.env.local` — which is gitignored, so the test config never travels with the code.
-Comment that block out to run against production. TEST contract addresses live in
-`../worldid-humanbond-protocol/DEPLOYMENT-test.md`.
+Actions: `propose-bond`, `accept-bond`. Every address, the app_id and the ENS parent are overridable
+by the matching `NEXT_PUBLIC_*` env var. A contract set is bound to the app_id it was deployed for
+(nullifiers derive from it) — never mix addresses and app_ids from different deployments. The older
+V5 set (`0x7822…` / `app_bfc3…`) is not whitelisted on this Developer Portal team.
 
 **Developer Portal whitelist** (blocking — txs fail with `invalid_contract` without it):
 HumanBond proxy, BondVaultModule, HumanBondRegistrar, and SafeProxyFactory
@@ -70,7 +65,7 @@ Safe *module* enabled on it, so it can move funds without owner signatures — t
 small payments instant. **The module never holds funds; the money lives in the couple's Safe.**
 
 - **USDC only.** The token is immutable in the module, so it can never move anything else. The Safe
-  can still *receive* any token — `ForeignAssetsNotice` surfaces those, since they are invisible to
+  can still *receive* any token — the wallet screen lists those (WLD is watched) as not managed by
   the app and excluded from the 50/50 split.
 - **≤10 USDC** executes immediately, capped at **25 USDC per bond per 24h** (shared, not per person).
   Above either limit, both partners must approve.
@@ -79,7 +74,8 @@ small payments instant. **The module never holds funds; the money lives in the c
 - Vault address is counterfactual — derived from `(owners, bondId)` in `lib/vault/safeAddress.ts`,
   so it is known before the Safe is deployed. Verified against a real Safe on a mainnet fork.
 
-Key files: `app/vault/`, `app/components/vault/`, `lib/vault/`, `lib/hooks/useBondVault.ts`,
+Key files: `app/bond/[bondId]/page.tsx` (the wallet screen, `/bond/main`), `app/components/bond/`,
+`app/components/vault/SendFundsForm.tsx`, `lib/vault/`, `lib/tx/` (every write waits for its receipt), `lib/hooks/useBondVault.ts`,
 `useVaultSpends.ts`, `useVaultActions.ts`.
 
 ### Mock mode
@@ -93,7 +89,7 @@ partners so the two-signature approval flow is testable by one person.
 1. `app/page.tsx` — landing page gated by World ID verification
 2. User verifies → MiniKit proof stored in Zustand `authStore` with 24-hour expiry
 3. Wallet connected via `useWalletAuth()` (MiniKit `walletAuth` command)
-4. Protected routes in `app/home/` and `app/marriage/` redirect to `/` if not verified
+4. `AuthGate` (mounted in the layouts of home, bond, agent, profile, marriage) redirects to `/` when not verified; API routes require the SIWE session cookie (`lib/server/session.ts`)
 5. `WorldAppChecker` component prompts redirect to World App if MiniKit is unavailable
 
 ### Key Directories
@@ -101,7 +97,7 @@ partners so the two-signature approval flow is testable by one person.
 - `lib/hooks/` — contract data hooks (`useProposals`, `useMarriageDetails`, `useVowNFT`, `useMilestoneNFTs`)
 - `lib/worldcoin/` — World ID + wallet integration hooks
 - `lib/wagmi/` — wagmi config and Worldchain network definition
-- `components/ui/` — shadcn/ui base components (Button, Dialog, Input)
+- `components/ui/` — shadcn/ui base components (Dialog)
 
 ### Path Alias
 `@/*` maps to the project root. Use `@/lib/...`, `@/app/...`, `@/components/...`, etc.

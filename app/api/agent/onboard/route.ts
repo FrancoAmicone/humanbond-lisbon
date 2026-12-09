@@ -14,6 +14,7 @@
  * point at a different (e.g. free testnet) router than the negotiations use.
  */
 import { NextResponse } from 'next/server';
+import { requireSession } from '@/lib/server/session';
 
 const BASE_URL =
   process.env.ZG_ROUTER_FAST_BASE_URL ?? process.env.ZG_ROUTER_BASE_URL ?? 'https://router-api.0g.ai/v1';
@@ -21,20 +22,16 @@ const BASE_URL =
 type HistoryItem = { question: string; answer: string };
 type OnboardBody = {
   mode: 'react' | 'summary';
-  imported: string[];
   history: HistoryItem[];
   /** For 'react': the next interview question (intent + chips) the agent must ask. */
   next?: { intent: string; options: string[] };
 };
 
 function reactMessages(body: OnboardBody) {
-  const importedNote = body.imported.length
-    ? `You already imported their public self from ${body.imported.join(', ')}: Ben, Product Lead in Lisbon, employed, roughly €4k+/month, careful planner who hates surprises.`
-    : 'They skipped the import — everything you know comes from this conversation.';
   return [
     {
       role: 'system',
-      content: `You are a personal financial agent being born, interviewing your future human. ${importedNote}
+      content: `You are a personal financial agent being born, interviewing your future human. Everything you know comes from this conversation.
 Output ONLY one warm reaction sentence to their LATEST answer — specific to what they actually said, never generic praise. First person. Maximum 14 words. No emojis, no exclamation marks, no question, no quotes around your output.`,
     },
     { role: 'user', content: JSON.stringify({ interviewSoFar: body.history }) },
@@ -52,16 +49,21 @@ function summaryMessages(body: OnboardBody) {
 4. the ask-me-first rule they gave you
 Each line: first person ("I will…" / "You …"), maximum 22 words, no emojis. Where they typed a custom answer, quote their own words.`,
     },
-    { role: 'user', content: JSON.stringify({ imported: body.imported, interview: body.history }) },
+    { role: 'user', content: JSON.stringify({ interview: body.history }) },
   ];
 }
 
 export async function POST(req: Request) {
+  const auth = requireSession(req);
+  if (auth instanceof Response) return auth;
   const apiKey = process.env.ZG_ROUTER_FAST_API_KEY ?? process.env.ZG_ROUTER_API_KEY;
   if (!apiKey)
     return NextResponse.json({ error: 'ZG_ROUTER_(FAST_)API_KEY is not set in miniapp/.env.local' }, { status: 500 });
 
-  const body = (await req.json()) as OnboardBody;
+  const body = (await req.json().catch(() => null)) as OnboardBody | null;
+  if (!body || (body.mode !== 'react' && body.mode !== 'summary') || !Array.isArray(body.history) || body.history.length > 20) {
+    return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
+  }
 
   // First question: nothing to react to — the fixed question stands alone.
   if (body.mode === 'react' && body.history.length === 0)
