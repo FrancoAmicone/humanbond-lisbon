@@ -6,11 +6,11 @@
  * instead, so the whole flow is exercisable without a deploy.
  *
  * An action only counts as done once its transaction is MINED successfully
- * (lib/vault/waitForTx.ts) — MiniKit resolves on submission, which is too early
+ * (lib/tx/waitForTx.ts) — MiniKit resolves on submission, which is too early
  * to say "sent", to notify the partner, or to refetch. After confirmation every
  * vault query (balance, spends, activity) is invalidated in one go.
  *
- * Each action has its own status (lib/vault/useTxRunner.ts), so approving one
+ * Each action has its own status (lib/tx/useTxRunner.ts), so approving one
  * payment can never flip the Send form to "success" or vice versa.
  */
 import { useCallback } from 'react';
@@ -22,16 +22,14 @@ import { useMockVaultStore } from '@/lib/mocks/vaultStore';
 import { sendNotification } from '@/lib/hooks/useNotify';
 import { formatUsdc } from '@/lib/vault/usdc';
 import { invalidateVaultQueries } from '@/lib/vault/queries';
-import {
-  MiniKitError,
-  moduleCall,
-  readProposeReceipt,
-  receiptExecuted,
-  sendAndConfirm,
-} from '@/lib/vault/sendVaultTx';
-import { useTxRunner } from '@/lib/vault/useTxRunner';
+import { MiniKitError, sendAndConfirm } from '@/lib/tx/sendAndConfirm';
+import { moduleCall, readProposeReceipt, receiptExecuted } from '@/lib/vault/sendVaultTx';
+import { useTxRunner, type ActionStatus as TxActionStatus } from '@/lib/tx/useTxRunner';
 
-export type { ActionStatus, TxPhase, TxState } from '@/lib/vault/useTxRunner';
+export type { TxPhase, TxState } from '@/lib/tx/useTxRunner';
+
+type VaultActionKind = 'create' | 'propose' | 'approve' | 'cancel';
+export type ActionStatus = TxActionStatus<VaultActionKind>;
 
 export type ProposeOutcome = {
   /** True when the spend cleared the small-spend rules and the USDC already moved. */
@@ -62,7 +60,7 @@ export function useVaultActions({ bondId, partnerA, partnerB, partner, onDone }:
     void invalidateVaultQueries(queryClient);
   }, [queryClient]);
 
-  const { run, reset, statusOf, latest } = useTxRunner({ onConfirmed, onFailedAfterSubmit });
+  const { run, reset, statusOf, latest } = useTxRunner<VaultActionKind>({ onConfirmed, onFailedAfterSubmit });
 
   const mockPropose = useMockVaultStore((s) => s.proposeSpend);
   const mockApprove = useMockVaultStore((s) => s.approveSpend);
@@ -180,6 +178,7 @@ export function useVaultActions({ bondId, partnerA, partnerB, partner, onDone }:
   return {
     // One shared state, for callers that show a single status for every action.
     state: latest.state,
+    phase: latest.phase,
     error: latest.error,
     txError: latest.txError,
     reset,

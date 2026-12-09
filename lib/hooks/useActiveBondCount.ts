@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { CONTRACT_ADDRESSES, HUMAN_BOND_ABI } from '@/lib/contracts';
 import { readContract } from '@wagmi/core';
 import { wagmiConfig } from '@/lib/wagmi/config';
+import { marriageQueryKeys } from '@/lib/marriage/queries';
 
 async function fetchActiveBondCount(): Promise<bigint> {
     return readContract(wagmiConfig, {
@@ -14,7 +15,7 @@ async function fetchActiveBondCount(): Promise<bigint> {
 
 export function useActiveBondCount() {
     const { data, isLoading, error } = useQuery({
-        queryKey: ['activeBondCount'],
+        queryKey: marriageQueryKeys.activeBondCount(),
         queryFn: fetchActiveBondCount,
         staleTime: 60_000,
     });

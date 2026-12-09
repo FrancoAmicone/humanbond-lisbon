@@ -1,11 +1,9 @@
 /**
- * HBStorage on 0G-KV — second brain, charter, and history live on 0G.
+ * HBStorage on 0G-KV.
  *
  * Writes go through the flow contract (a funded key on Galileo testnet is
- * required — faucet.0g.ai); reads go straight to a KV node. Keys map 1:1 to
- * the HBStorage namespaces (brain/<human>, charter/<bondId>, history/<bondId>).
- * Logs are read-modify-write JSON arrays under the log key — fine for the
- * demo's write volume.
+ * required — faucet.0g.ai); reads go straight to a KV node. Logs are
+ * read-modify-write JSON arrays under the log key — fine for low write volume.
  */
 import { Batcher, Indexer, KvClient, FixedPriceFlow__factory } from '@0gfoundation/0g-storage-ts-sdk';
 import { ethers } from 'ethers';

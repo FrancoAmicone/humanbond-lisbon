@@ -3,6 +3,7 @@ import { useWalletAuth } from '../worldcoin/useWalletAuth';
 import { CONTRACT_ADDRESSES, HUMAN_BOND_ABI } from '@/lib/contracts';
 import { readContract } from '@wagmi/core';
 import { wagmiConfig } from '@/lib/wagmi/config';
+import { marriageQueryKeys, marriageFocusRefetch } from '@/lib/marriage/queries';
 
 export type BondView = {
     partnerA: `0x${string}`;
@@ -49,10 +50,11 @@ export function useMarriageDetails(partnerAddress: `0x${string}` | null) {
     const { address, isConnected } = useWalletAuth();
 
     const { data, isLoading, error, refetch } = useQuery({
-        queryKey: ['bondDetails', address, partnerAddress],
+        queryKey: marriageQueryKeys.bondDetails(address, partnerAddress),
         queryFn: () => fetchBondDetails(address as `0x${string}`, partnerAddress as `0x${string}`),
         enabled: isConnected && !!address && !!partnerAddress,
         staleTime: 30_000,
+        ...marriageFocusRefetch,
     });
 
     return {

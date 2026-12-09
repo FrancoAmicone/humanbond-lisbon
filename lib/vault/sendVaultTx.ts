@@ -1,32 +1,10 @@
 /**
- * Sends a batch through MiniKit and resolves only once it is mined, plus the
- * receipt decoding the vault actions need.
+ * BondVaultModule specifics on top of the generic send-and-confirm
+ * (lib/tx/sendAndConfirm.ts): building module calls and decoding their receipts.
  */
-import { MiniKit } from '@worldcoin/minikit-js';
 import { parseEventLogs, type TransactionReceipt } from 'viem';
 import { BOND_VAULT_MODULE_ABI, VAULT_ADDRESSES } from '@/lib/contracts/vault';
-import { waitForMiniKitTx } from '@/lib/vault/waitForTx';
-
-/** Carries the raw MiniKit error payload up to the runner, so the friendly
- *  explanation (and the paymaster/gas details) survives instead of being flattened to a string. */
-export class MiniKitError extends Error {
-  constructor(public readonly payload: unknown) {
-    super('MiniKit transaction error');
-    this.name = 'MiniKitError';
-  }
-}
-
-type MiniKitTransaction = Parameters<typeof MiniKit.commandsAsync.sendTransaction>[0]['transaction'];
-
-export async function sendAndConfirm(
-  transaction: MiniKitTransaction,
-  onSubmitted: () => void,
-): Promise<TransactionReceipt> {
-  const { finalPayload } = await MiniKit.commandsAsync.sendTransaction({ transaction });
-  if (finalPayload.status === 'error') throw new MiniKitError(finalPayload);
-  onSubmitted();
-  return waitForMiniKitTx(finalPayload.transaction_id);
-}
+import type { MiniKitTransaction } from '@/lib/tx/sendAndConfirm';
 
 /** One BondVaultModule call, in MiniKit's transaction shape. */
 export function moduleCall(functionName: 'proposeSpend' | 'approveSpend' | 'cancelSpend', args: unknown[]): MiniKitTransaction {

@@ -3,6 +3,7 @@ import { useWalletAuth } from './useWalletAuth';
 import { CONTRACT_ADDRESSES, HUMAN_BOND_ABI } from '@/lib/contracts';
 import { readContract } from '@wagmi/core';
 import { wagmiConfig } from '@/lib/wagmi/config';
+import { marriageQueryKeys, marriageFocusRefetch } from '@/lib/marriage/queries';
 
 export type UserDashboard = {
     isBonded: boolean;
@@ -27,10 +28,11 @@ export function useUserDashboard() {
     const { address, isConnected } = useWalletAuth();
 
     const { data, isLoading, error, refetch } = useQuery({
-        queryKey: ['userDashboard', address],
+        queryKey: marriageQueryKeys.dashboard(address),
         queryFn: () => fetchDashboard(address as `0x${string}`),
         enabled: isConnected && !!address,
         staleTime: 15_000,
+        ...marriageFocusRefetch,
     });
 
     return {

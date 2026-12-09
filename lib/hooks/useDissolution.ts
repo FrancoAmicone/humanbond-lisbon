@@ -15,29 +15,21 @@
  */
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { readContract } from '@wagmi/core';
 import { wagmiConfig } from '@/lib/wagmi/config';
-import { MiniKit } from '@worldcoin/minikit-js';
 import { USE_MOCKS } from '@/lib/config';
 import { simulateTx } from '@/lib/mocks/mockTx';
 import { CONTRACT_ADDRESSES, HUMAN_BOND_ABI } from '@/lib/contracts';
 import { sendNotification } from '@/lib/hooks/useNotify';
 import { useMarriage } from '@/lib/marriage/context';
+import { humanBondCall, useBondTx } from '@/lib/marriage/useBondTx';
+import { sendAndConfirm, type MiniKitTransaction } from '@/lib/tx/sendAndConfirm';
 import { useAgentStore, DISSOLUTION_DELAY_MS, type Dissolution } from '@/lib/agent/agentStore';
 import { useMockVaultStore } from '@/lib/mocks/vaultStore';
-import { explainTxError, type FriendlyTxError } from '@/lib/worldcoin/txErrors';
 
-export type TxState = 'idle' | 'sending' | 'success' | 'error';
-
-/** Mirrors useVaultActions: keeps the raw MiniKit payload alive up to `run`. */
-class MiniKitError extends Error {
-  constructor(public readonly payload: unknown) {
-    super('MiniKit transaction error');
-    this.name = 'MiniKitError';
-  }
-}
+type DissolutionAction = 'request' | 'cancel' | 'execute';
 
 /**
  * `dissolutionDelay()` straight from the proxy. Verified 2026-07-31 as 259200s
@@ -61,12 +53,10 @@ function useDissolutionDelayMs(): number {
 }
 
 export function useDissolution(bondId: string, onDone?: () => void) {
-  const [state, setState] = useState<TxState>('idle');
-  const [error, setError] = useState<string | null>(null);
-  const [txError, setTxError] = useState<FriendlyTxError | null>(null);
   const delayMs = useDissolutionDelayMs();
+  const { run, reset, latest } = useBondTx<DissolutionAction>();
 
-  const { address: myWallet, dashboard, dissolutionRequest, refetchDashboard } = useMarriage();
+  const { address: myWallet, dashboard, dissolutionRequest } = useMarriage();
   const partnerAddress = (dashboard?.partner ?? null) as `0x${string}` | null;
 
   const mockDissolution = useAgentStore((s) => s.dissolutions[bondId]);
@@ -89,88 +79,75 @@ export function useDissolution(bondId: string, onDone?: () => void) {
 
   const dissolution = USE_MOCKS ? mockDissolution : liveDissolution;
 
-  const run = useCallback(
-    async (fn: () => Promise<void>): Promise<boolean> => {
-      try {
-        setState('sending');
-        setError(null);
-        setTxError(null);
-        await fn();
-        setState('success');
-        onDone?.();
+  /**
+   * Runs one dissolution write; resolves true once it is MINED (bond reads are
+   * already invalidated by then). `afterConfirmed` is where notifications and
+   * store clean-up go — never before the receipt.
+   */
+  const runAction = useCallback(
+    async (
+      action: DissolutionAction,
+      call: (me: `0x${string}`, partner: `0x${string}`) => MiniKitTransaction,
+      afterConfirmed: (partner: `0x${string}`) => void,
+      mock: () => Promise<void>,
+    ): Promise<boolean> => {
+      const done = await run(action, action, async ({ confirming }) => {
+        if (USE_MOCKS) {
+          await mock();
+          return true;
+        }
+        if (!partnerAddress || !myWallet) throw new Error('Missing partner or wallet information');
+        await sendAndConfirm(call(myWallet, partnerAddress), confirming);
+        afterConfirmed(partnerAddress);
         return true;
-      } catch (err) {
-        setState('error');
-        const friendly = explainTxError(err instanceof MiniKitError ? err.payload : err);
-        setTxError(friendly);
-        setError(friendly.message);
-        return false;
-      }
+      });
+      if (done) onDone?.();
+      return done === true;
     },
-    [onDone],
+    [run, partnerAddress, myWallet, onDone],
   );
 
   const request = useCallback(
     () =>
-      run(async () => {
-        if (USE_MOCKS) {
+      runAction(
+        'request',
+        (_me, partner) => humanBondCall('requestDissolution', [partner]),
+        // They cannot stop it, but they must not learn about it from a balance.
+        (partner) => void sendNotification(partner, 'dissolution_requested'),
+        async () => {
           await simulateTx(undefined, 'Start dissolution');
           mockRequest(bondId, 'you');
-          return;
-        }
-        if (!partnerAddress || !myWallet) throw new Error('Missing partner or wallet information');
-
-        const { finalPayload } = await MiniKit.commandsAsync.sendTransaction({
-          transaction: [
-            {
-              address: CONTRACT_ADDRESSES.HUMAN_BOND,
-              abi: HUMAN_BOND_ABI as never,
-              functionName: 'requestDissolution',
-              args: [partnerAddress],
-            },
-          ],
-        });
-        if (finalPayload.status === 'error') throw new MiniKitError(finalPayload);
-
-        // They cannot stop it, but they must not learn about it from a balance.
-        sendNotification(partnerAddress, 'dissolution_requested');
-        refetchDashboard();
-      }),
-    [run, bondId, partnerAddress, myWallet, mockRequest, refetchDashboard],
+        },
+      ),
+    [runAction, bondId, mockRequest],
   );
 
   const cancel = useCallback(
     () =>
-      run(async () => {
-        if (USE_MOCKS) {
+      runAction(
+        'cancel',
+        (_me, partner) => humanBondCall('cancelDissolutionRequest', [partner]),
+        (partner) => void sendNotification(partner, 'dissolution_cancelled'),
+        async () => {
           await simulateTx(undefined, 'Cancel dissolution');
           mockCancel(bondId);
-          return;
-        }
-        if (!partnerAddress || !myWallet) throw new Error('Missing partner or wallet information');
-
-        const { finalPayload } = await MiniKit.commandsAsync.sendTransaction({
-          transaction: [
-            {
-              address: CONTRACT_ADDRESSES.HUMAN_BOND,
-              abi: HUMAN_BOND_ABI as never,
-              functionName: 'cancelDissolutionRequest',
-              args: [partnerAddress],
-            },
-          ],
-        });
-        if (finalPayload.status === 'error') throw new MiniKitError(finalPayload);
-
-        sendNotification(partnerAddress, 'dissolution_cancelled');
-        refetchDashboard();
-      }),
-    [run, bondId, partnerAddress, myWallet, mockCancel, refetchDashboard],
+        },
+      ),
+    [runAction, bondId, mockCancel],
   );
 
   const execute = useCallback(
     () =>
-      run(async () => {
-        if (USE_MOCKS) {
+      runAction(
+        'execute',
+        // `executeDissolution(a, b)` is permissionless and order-independent.
+        (me, partner) => humanBondCall('executeDissolution', [me, partner]),
+        (partner) => {
+          // The old bond's name and vault mirror must not survive into a new bond.
+          useAgentStore.setState({ bondEnsLabel: null, bonds: [], vaultBalances: {} });
+          void sendNotification(partner, 'dissolution_executed');
+        },
+        async () => {
           // 'cooldown', not 'single': the contract writes lastDissolutionTimestamp,
           // so an ex-partner is unbonded AND barred from re-bonding for 30 days.
           // Landing on 'single' would show a fresh user who can propose again.
@@ -179,36 +156,22 @@ export function useDissolution(bondId: string, onDone?: () => void) {
           // pre-dissolution balance a tick later and the money would come back.
           useMockVaultStore.getState().settle();
           mockExecute(bondId);
-          return;
-        }
-        if (!partnerAddress || !myWallet) throw new Error('Missing partner or wallet information');
-
-        // `executeDissolution(a, b)` is permissionless and order-independent.
-        const { finalPayload } = await MiniKit.commandsAsync.sendTransaction({
-          transaction: [
-            {
-              address: CONTRACT_ADDRESSES.HUMAN_BOND,
-              abi: HUMAN_BOND_ABI as never,
-              functionName: 'executeDissolution',
-              args: [myWallet, partnerAddress],
-            },
-          ],
-        });
-        if (finalPayload.status === 'error') throw new MiniKitError(finalPayload);
-
-        // The old bond's name and vault mirror must not survive into a new bond.
-        useAgentStore.setState({ bondEnsLabel: null, bonds: [], vaultBalances: {} });
-        sendNotification(partnerAddress, 'dissolution_executed');
-        refetchDashboard();
-      }),
-    [run, bondId, partnerAddress, myWallet, mockExecute, refetchDashboard],
+        },
+      ),
+    [runAction, bondId, mockExecute],
   );
 
-  const reset = useCallback(() => {
-    setState('idle');
-    setError(null);
-    setTxError(null);
-  }, []);
-
-  return { dissolution, delayMs, state, error, txError, request, cancel, execute, reset };
+  return {
+    dissolution,
+    delayMs,
+    state: latest.state,
+    /** "Confirm in wallet…" vs "Confirming…" — see txBusyLabel. */
+    phase: latest.phase,
+    error: latest.error,
+    txError: latest.txError,
+    request,
+    cancel,
+    execute,
+    reset,
+  };
 }

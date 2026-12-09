@@ -6,10 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint",
-    "agents:demo": "tsx scripts/agents-demo.ts",
-    "agents:live": "tsx scripts/agents-live.ts",
-    "agents:bus": "tsx scripts/agents-bus.ts"
+    "lint": "eslint"
   },
   "dependencies": {
     "@0gfoundation/0g-storage-ts-sdk": "^1.2.10",
