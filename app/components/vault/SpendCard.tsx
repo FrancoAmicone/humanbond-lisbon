@@ -3,13 +3,15 @@
 import { Check, Clock, X, Zap, Users } from "lucide-react";
 import { formatUsdc, shortAddress } from "@/lib/vault/usdc";
 import { spendStatus, type VaultSpend } from "@/lib/vault/types";
-import type { TxState } from "@/lib/hooks/useVaultActions";
+import type { ActionStatus, TxState } from "@/lib/hooks/useVaultActions";
 
 interface SpendCardProps {
     spend: VaultSpend;
     viewer: `0x${string}` | null;
     partnerName: string;
+    /** Shared state (older callers). Prefer `action`, which is this spend's own status. */
     txState?: TxState;
+    action?: ActionStatus;
     onApprove?: (spendId: `0x${string}`) => void;
     onCancel?: (spendId: `0x${string}`) => void;
 }
@@ -22,10 +24,11 @@ function relativeTime(timestamp: bigint): string {
     return `${Math.floor(seconds / 86400)}d ago`;
 }
 
-export function SpendCard({ spend, viewer, partnerName, txState, onApprove, onCancel }: SpendCardProps) {
+export function SpendCard({ spend, viewer, partnerName, txState, action, onApprove, onCancel }: SpendCardProps) {
     const status = spendStatus(spend, viewer);
     const isPending = status === "awaiting_you" || status === "awaiting_partner";
-    const isBusy = txState === "sending";
+    const isBusy = action ? action.state === "sending" : txState === "sending";
+    const busyLabel = action?.phase === "confirming" ? "Confirming…" : "Confirm in wallet…";
 
     const meta = {
         executed_immediately: {
@@ -87,14 +90,14 @@ export function SpendCard({ spend, viewer, partnerName, txState, onApprove, onCa
                         disabled={isBusy}
                         className="flex-1 py-3 px-4 rounded-xl text-xs font-black text-white bg-gray-900 hover:bg-black transition-all active:scale-[0.98] disabled:opacity-50"
                     >
-                        {isBusy ? "Approving…" : "Approve & send"}
+                        {isBusy && action?.kind !== "cancel" ? (action ? busyLabel : "Approving…") : "Approve & send"}
                     </button>
                     <button
                         onClick={() => onCancel?.(spend.spendId)}
                         disabled={isBusy}
                         className="py-3 px-4 rounded-xl text-xs font-bold text-gray-500 hover:text-gray-700 hover:bg-gray-100 transition-all disabled:opacity-50"
                     >
-                        Decline
+                        {isBusy && action?.kind === "cancel" ? busyLabel : "Decline"}
                     </button>
                 </div>
             ) : null}
@@ -105,7 +108,7 @@ export function SpendCard({ spend, viewer, partnerName, txState, onApprove, onCa
                     disabled={isBusy}
                     className="w-full py-2.5 text-[10px] font-black text-gray-400 hover:text-gray-600 transition-colors uppercase tracking-widest disabled:opacity-50"
                 >
-                    Cancel request
+                    {isBusy && action?.kind === "cancel" ? busyLabel : "Cancel request"}
                 </button>
             ) : null}
         </div>

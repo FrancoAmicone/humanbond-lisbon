@@ -14,6 +14,7 @@
  * point at a different (e.g. free testnet) router than the negotiations use.
  */
 import { NextResponse } from 'next/server';
+import { requireSession } from '@/lib/server/session';
 
 const BASE_URL =
   process.env.ZG_ROUTER_FAST_BASE_URL ?? process.env.ZG_ROUTER_BASE_URL ?? 'https://router-api.0g.ai/v1';
@@ -57,6 +58,8 @@ Each line: first person ("I will…" / "You …"), maximum 22 words, no emojis. 
 }
 
 export async function POST(req: Request) {
+  const auth = requireSession(req);
+  if (auth instanceof Response) return auth;
   const apiKey = process.env.ZG_ROUTER_FAST_API_KEY ?? process.env.ZG_ROUTER_API_KEY;
   if (!apiKey)
     return NextResponse.json({ error: 'ZG_ROUTER_(FAST_)API_KEY is not set in miniapp/.env.local' }, { status: 500 });

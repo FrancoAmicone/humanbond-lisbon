@@ -80,8 +80,8 @@ export default function BondProfilePage() {
   const { vault: liveVault, refetch: refetchLiveVault } = useBondVault(lPartnerA, lPartnerB, lBondId);
   const [sendOpen, setSendOpen] = useState(false);
   const {
-    state: spendState, error: spendError, txError: spendTxError, proposeSpend, reset: resetSpend,
-    approveSpend, cancelSpend,
+    propose: sendStatus, proposeSpend, resetPropose,
+    approveSpend, cancelSpend, spendAction,
   } = useVaultActions({
     bondId: lBondId,
     partnerA: lPartnerA,
@@ -126,9 +126,10 @@ export default function BondProfilePage() {
   const balance = vaultBalances[bond.id] ?? 0;
   const invested = investments[bond.id];
   const liquid = balance - (invested?.amount ?? 0);
-  // The bond's REAL ENS label — set when the couple named the bond, then
-  // confirmed by the registrar read. Null until one of those exists.
-  const ensLabel = bondEnsLabel ?? liveVault?.ensLabel ?? null;
+  // The bond's REAL ENS label. Live: ONLY the registrar read for the current
+  // vault — a stored label can belong to a previous (dissolved) bond, and
+  // handing that out in Receive would send money to the wrong Safe.
+  const ensLabel = USE_MOCKS ? bondEnsLabel : (liveVault?.ensLabel ?? null);
   // Display-only name for the headline. The `ben-…` fallback is a placeholder,
   // never a payable address — anything that hands a name out to be paid to
   // (the Receive dialog) must use `ensLabel` and render nothing without it.
@@ -145,7 +146,7 @@ export default function BondProfilePage() {
   const [shownTransfers, setShownTransfers] = useState(5);
   // Pending money: manual sends waiting for a signature (module/sim) plus the
   // agent proposals waiting for a human release. Both belong on this account.
-  const { spends, refetch: refetchSpends } = useVaultSpends(lBondId, lPartnerA, lPartnerB);
+  const { spends } = useVaultSpends(lBondId, lPartnerA, lPartnerB);
   const mockActingAs = useMockVaultStore((s) => s.actingAs);
   const viewer = USE_MOCKS ? mockActingAs : myWallet;
   const agentProposals = Object.values(payments).filter(
@@ -691,11 +692,12 @@ export default function BondProfilePage() {
             onOpenChange={setSendOpen}
             vault={liveVault}
             partnerName={bond.partner}
-            txState={spendState}
-            error={spendError}
-            txError={spendTxError}
+            txState={sendStatus.state}
+            txPhase={sendStatus.phase}
+            error={sendStatus.error}
+            txError={sendStatus.txError}
             onSend={handleBondSend}
-            onReset={resetSpend}
+            onReset={resetPropose}
           />
         )}
 
@@ -704,9 +706,9 @@ export default function BondProfilePage() {
           proposals={agentProposals}
           viewer={viewer}
           partnerName={bond.partner}
-          txState={spendState}
-          onApprove={async (id) => { await approveSpend(id); void refetchSpends(); }}
-          onCancel={async (id) => { await cancelSpend(id); void refetchSpends(); }}
+          spendAction={spendAction}
+          onApprove={(id) => void approveSpend(id)}
+          onCancel={(id) => void cancelSpend(id)}
         />
 
         {/* Trustee room */}

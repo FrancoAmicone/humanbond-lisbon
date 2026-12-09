@@ -11,6 +11,7 @@
  * the negotiations (e.g. while mainnet balance is pending).
  */
 import { NextResponse } from 'next/server';
+import { requireSession } from '@/lib/server/session';
 
 const BASE_URL =
   process.env.ZG_ROUTER_CHAT_BASE_URL ?? process.env.ZG_ROUTER_BASE_URL ?? 'https://router-api.0g.ai/v1';
@@ -199,6 +200,8 @@ function actionFromToolCall(call: ToolCall): AgentAction | null {
 }
 
 export async function POST(req: Request) {
+  const auth = requireSession(req);
+  if (auth instanceof Response) return auth;
   const apiKey = process.env.ZG_ROUTER_CHAT_API_KEY ?? process.env.ZG_ROUTER_API_KEY;
   if (!apiKey)
     return NextResponse.json({ error: 'ZG_ROUTER_(CHAT_)API_KEY is not set in miniapp/.env.local' }, { status: 500 });

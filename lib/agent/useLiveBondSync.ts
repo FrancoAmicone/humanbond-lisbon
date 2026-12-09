@@ -56,7 +56,13 @@ export function useLiveBondSync() {
   }, [mockBalance, mockEnsLabel]);
 
   useEffect(() => {
-    if (USE_MOCKS || !vault?.isCreated) return;
+    if (USE_MOCKS || !vault) return;
+    // No vault for the CURRENT bond (e.g. re-bonded, wallet not created yet):
+    // drop any label left over from a previous bond so nothing offers it as payable.
+    if (!vault.isCreated) {
+      if (useAgentStore.getState().bondEnsLabel !== null) useAgentStore.setState({ bondEnsLabel: null });
+      return;
+    }
     const username = profile.username ?? 'partner';
     const partner = username.charAt(0).toUpperCase() + username.slice(1);
     const balanceUsdc = Number(vault.balance) / 1e6;
@@ -73,7 +79,7 @@ export function useLiveBondSync() {
       current?.partner === partner &&
       (s.vaultBalances[LIVE_BOND_ID] ?? 0) === balanceUsdc &&
       s.defaultBondId === LIVE_BOND_ID &&
-      (!vault.ensLabel || s.bondEnsLabel === vault.ensLabel);
+      s.bondEnsLabel === (vault.ensLabel ?? null);
     if (unchanged) return;
 
     useAgentStore.setState({
@@ -81,9 +87,10 @@ export function useLiveBondSync() {
       vaultBalances: { [LIVE_BOND_ID]: balanceUsdc },
       investments: {},
       defaultBondId: LIVE_BOND_ID,
-      ...(vault.ensLabel ? { bondEnsLabel: vault.ensLabel } : {}),
+      // The chain is the only source for the payable name — never keep a stale one.
+      bondEnsLabel: vault.ensLabel ?? null,
     });
-  }, [vault?.isCreated, vault?.balance, vault?.ensLabel, profile.username]);
+  }, [vault, vault?.isCreated, vault?.balance, vault?.ensLabel, profile.username]);
 
   return { vault: vault ?? null, partnerUsername: profile.username ?? null };
 }

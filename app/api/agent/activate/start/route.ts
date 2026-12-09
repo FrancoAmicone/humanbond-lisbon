@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { requireSession } from '@/lib/server/session';
 import { createPublicClient, http } from 'viem';
 import { worldchain } from 'viem/chains';
 import { createAndStoreAgentKey } from '@/lib/agents/agentKeyVault.server';
@@ -10,7 +11,9 @@ import {
 } from '@/lib/agents/agentkitRegistration';
 import { WORLD_APP_CONFIG } from '@/lib/contracts';
 
-export async function POST() {
+export async function POST(request: Request) {
+  const auth = requireSession(request);
+  if (auth instanceof Response) return auth;
   try {
     return await start();
   } catch (caught) {

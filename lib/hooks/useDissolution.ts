@@ -196,6 +196,8 @@ export function useDissolution(bondId: string, onDone?: () => void) {
         });
         if (finalPayload.status === 'error') throw new MiniKitError(finalPayload);
 
+        // The old bond's name and vault mirror must not survive into a new bond.
+        useAgentStore.setState({ bondEnsLabel: null, bonds: [], vaultBalances: {} });
         sendNotification(partnerAddress, 'dissolution_executed');
         refetchDashboard();
       }),

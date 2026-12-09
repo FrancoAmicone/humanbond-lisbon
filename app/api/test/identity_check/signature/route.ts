@@ -1,12 +1,15 @@
 import { NextResponse } from 'next/server';
 import { signRequest } from '@worldcoin/idkit/signing';
 import { WORLD_APP_CONFIG } from '@/lib/contracts';
+import { devOnly } from '@/lib/server/devOnly';
+import { IDENTITY_CHECK_ACTION } from '@/lib/server/identityCheck';
 
 export const runtime = 'nodejs';
 
-export const IDENTITY_CHECK_ACTION = 'humanbond-check-age';
-
 export async function POST() {
+  // Signs RP requests with AGENTKIT_RP_SIGNING_KEY for any caller: never in production.
+  const blocked = devOnly();
+  if (blocked) return blocked;
   try {
     const rpId = process.env.AGENTKIT_RP_ID;
     const signingKey = process.env.AGENTKIT_RP_SIGNING_KEY;

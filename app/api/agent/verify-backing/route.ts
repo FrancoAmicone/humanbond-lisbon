@@ -15,6 +15,7 @@
  * also assert that a bond's two agents answer to two DISTINCT humans.
  */
 import { NextResponse } from 'next/server';
+import { requireSession } from '@/lib/server/session';
 import { createAgentBookVerifier } from '@worldcoin/agentkit';
 import { demoAgentAccount } from '@/lib/agents/identity';
 import { agentAddressForOwner } from '@/lib/agents/agentKeyVault.server';
@@ -39,6 +40,8 @@ async function checkAddress(address: `0x${string}`): Promise<{ backed: boolean; 
 }
 
 export async function POST(req: Request) {
+  const auth = requireSession(req);
+  if (auth instanceof Response) return auth;
   const { seeds, wallets } = (await req.json()) as VerifyBody;
   const useWallets = Array.isArray(wallets) && wallets.length > 0;
   const useSeeds = Array.isArray(seeds) && seeds.length > 0;

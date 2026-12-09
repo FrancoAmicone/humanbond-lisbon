@@ -13,6 +13,7 @@ import { wagmiConfig } from '@/lib/wagmi/config';
 import { USE_MOCKS } from '@/lib/config';
 import { BOND_VAULT_MODULE_ABI, VAULT_ADDRESSES } from '@/lib/contracts/vault';
 import type { VaultSpend } from '@/lib/vault/types';
+import { vaultPollingOptions, vaultQueryKeys } from '@/lib/vault/queries';
 import { useMockVaultStore } from '@/lib/mocks/vaultStore';
 
 /** Recompute a spend id the same way BondVaultModule.proposeSpend does. */
@@ -29,6 +30,15 @@ type RawSpend = readonly [
   executed: boolean,
   cancelled: boolean,
 ];
+
+/**
+ * Executed / cancelled spends are terminal — they can never change again — so
+ * they are read once and reused. Without this, polling would re-read every spend
+ * ever made (3 RPC calls each) on every tick.
+ */
+const settledSpends = new Map<string, VaultSpend>();
+const settledKey = (spendId: string, partnerA: string, partnerB: string) =>
+  `${spendId}:${partnerA.toLowerCase()}:${partnerB.toLowerCase()}`;
 
 async function fetchSpends(
   bondId: `0x${string}`,
@@ -50,6 +60,9 @@ async function fetchSpends(
 
   const spends = await Promise.all(
     ids.map(async (spendId) => {
+      const cached = settledSpends.get(settledKey(spendId, partnerA, partnerB));
+      if (cached) return cached;
+
       const [raw, approvedA, approvedB] = await Promise.all([
         readContract(wagmiConfig, {
           address: moduleAddress,
@@ -74,7 +87,7 @@ async function fetchSpends(
       const [, to, amount, proposer, createdAt, executed, cancelled] = raw;
       const proposerIsA = proposer.toLowerCase() === partnerA.toLowerCase();
 
-      return {
+      const spend = {
         spendId,
         bondId,
         to,
@@ -86,6 +99,8 @@ async function fetchSpends(
         approvedByProposer: proposerIsA ? approvedA : approvedB,
         approvedByPartner: proposerIsA ? approvedB : approvedA,
       } satisfies VaultSpend;
+      if (executed || cancelled) settledSpends.set(settledKey(spendId, partnerA, partnerB), spend);
+      return spend;
     }),
   );
 
@@ -106,11 +121,12 @@ export function useVaultSpends(
   const mockSpends = useMockVaultStore((s) => s.spends);
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['vaultSpends', bondId],
+    queryKey: vaultQueryKeys.spends(bondId),
     queryFn: () =>
       fetchSpends(bondId as `0x${string}`, partnerA as `0x${string}`, partnerB as `0x${string}`),
     enabled: !USE_MOCKS && !!bondId && !!partnerA && !!partnerB,
     staleTime: 10_000,
+    ...vaultPollingOptions,
   });
 
   if (USE_MOCKS) {

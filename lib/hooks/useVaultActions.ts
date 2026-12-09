@@ -4,28 +4,41 @@
  * Every action goes through MiniKit.sendTransaction, matching how the rest of
  * the app writes to chain. In mock mode they drive the simulated vault store
  * instead, so the whole flow is exercisable without a deploy.
+ *
+ * An action only counts as done once its transaction is MINED successfully
+ * (lib/vault/waitForTx.ts) — MiniKit resolves on submission, which is too early
+ * to say "sent", to notify the partner, or to refetch. After confirmation every
+ * vault query (balance, spends, activity) is invalidated in one go.
+ *
+ * Each action has its own status (lib/vault/useTxRunner.ts), so approving one
+ * payment can never flip the Send form to "success" or vice versa.
  */
-import { useCallback, useState } from 'react';
-import { MiniKit } from '@worldcoin/minikit-js';
+import { useCallback } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { USE_MOCKS } from '@/lib/config';
 import { simulateTx } from '@/lib/mocks/mockTx';
-import { BOND_VAULT_MODULE_ABI, VAULT_ADDRESSES } from '@/lib/contracts/vault';
 import { buildCreateVaultTx } from '@/lib/vault/createVault';
 import { useMockVaultStore } from '@/lib/mocks/vaultStore';
 import { sendNotification } from '@/lib/hooks/useNotify';
 import { formatUsdc } from '@/lib/vault/usdc';
-import { explainTxError, type FriendlyTxError } from '@/lib/worldcoin/txErrors';
+import { invalidateVaultQueries } from '@/lib/vault/queries';
+import {
+  MiniKitError,
+  moduleCall,
+  readProposeReceipt,
+  receiptExecuted,
+  sendAndConfirm,
+} from '@/lib/vault/sendVaultTx';
+import { useTxRunner } from '@/lib/vault/useTxRunner';
 
-export type TxState = 'idle' | 'sending' | 'success' | 'error';
+export type { ActionStatus, TxPhase, TxState } from '@/lib/vault/useTxRunner';
 
-/** Carries the raw MiniKit error payload from the throw site up to `run`, so the friendly
- *  explanation (and the paymaster/gas details) survives instead of being flattened to a string. */
-class MiniKitError extends Error {
-  constructor(public readonly payload: unknown) {
-    super('MiniKit transaction error');
-    this.name = 'MiniKitError';
-  }
-}
+export type ProposeOutcome = {
+  /** True when the spend cleared the small-spend rules and the USDC already moved. */
+  executed: boolean;
+  /** Null only if the live receipt could not be decoded. */
+  spendId: `0x${string}` | null;
+};
 
 type UseVaultActionsArgs = {
   bondId: `0x${string}` | null;
@@ -33,13 +46,23 @@ type UseVaultActionsArgs = {
   partnerB: `0x${string}` | null;
   /** The other partner, for notifications. */
   partner: `0x${string}` | null;
+  /** Called after a transaction is CONFIRMED (vault queries are already invalidated). */
   onDone?: () => void;
 };
 
 export function useVaultActions({ bondId, partnerA, partnerB, partner, onDone }: UseVaultActionsArgs) {
-  const [state, setState] = useState<TxState>('idle');
-  const [error, setError] = useState<string | null>(null);
-  const [txError, setTxError] = useState<FriendlyTxError | null>(null);
+  const queryClient = useQueryClient();
+
+  const onConfirmed = useCallback(async () => {
+    if (!USE_MOCKS) await invalidateVaultQueries(queryClient);
+    onDone?.();
+  }, [queryClient, onDone]);
+  // Once submitted, chain state may have changed even if confirmation failed.
+  const onFailedAfterSubmit = useCallback(() => {
+    void invalidateVaultQueries(queryClient);
+  }, [queryClient]);
+
+  const { run, reset, statusOf, latest } = useTxRunner({ onConfirmed, onFailedAfterSubmit });
 
   const mockPropose = useMockVaultStore((s) => s.proposeSpend);
   const mockApprove = useMockVaultStore((s) => s.approveSpend);
@@ -47,42 +70,15 @@ export function useVaultActions({ bondId, partnerA, partnerB, partner, onDone }:
   const mockCreate = useMockVaultStore((s) => s.createVault);
 
   /**
-   * Runs an action and reports whether it succeeded.
-   *
-   * Returning the outcome lets callers react in their event handler (close a
-   * dialog, clear a form) instead of watching `state` from an effect, which
-   * would be interaction logic misplaced as synchronization.
-   */
-  const run = useCallback(
-    async (fn: () => Promise<void>): Promise<boolean> => {
-      try {
-        setState('sending');
-        setError(null);
-        setTxError(null);
-        await fn();
-        setState('success');
-        onDone?.();
-        return true;
-      } catch (err) {
-        setState('error');
-        const friendly = explainTxError(err instanceof MiniKitError ? err.payload : err);
-        setTxError(friendly);
-        setError(friendly.message);
-        return false;
-      }
-    },
-    [onDone],
-  );
-
-  /**
    * @param ensLabel Already-normalised ENS label — mandatory. Every vault claims its
    *   `<label>.humanbond.eth` subname as the third call of the same batch, so the wallet
    *   and the name come into existence together, or not at all. Callers that let the
    *   user skip naming must resolve an automatic label first (lib/ens/autoLabel.ts).
+   * @returns true once the wallet exists on-chain.
    */
   const createVault = useCallback(
-    (ensLabel: string) =>
-      run(async () => {
+    async (ensLabel: string): Promise<boolean> => {
+      const created = await run('create', 'create', async ({ confirming }) => {
         if (USE_MOCKS) {
           await simulateTx(undefined, `Create wallet + name it ${ensLabel}`);
           // Dev preview: name the wallet "gaserror" to see the insufficient-gas error UI locally,
@@ -95,134 +91,106 @@ export function useVaultActions({ bondId, partnerA, partnerB, partner, onDone }:
             });
           }
           mockCreate(ensLabel);
-          return;
+          return true;
         }
         if (!partnerA || !partnerB || !bondId) throw new Error('Missing bond information');
 
         const { transaction } = await buildCreateVaultTx(partnerA, partnerB, bondId, ensLabel);
-        const { finalPayload } = await MiniKit.commandsAsync.sendTransaction({
-          transaction: transaction as never,
-        });
-        if (finalPayload.status === 'error') throw new MiniKitError(finalPayload);
+        await sendAndConfirm(transaction as never, confirming);
 
         // Either partner can create it, so the other one needs to hear about it.
-        if (partner) sendNotification(partner, 'vault_created');
-      }),
+        if (partner) void sendNotification(partner, 'vault_created');
+        return true;
+      });
+      return created === true;
+    },
     [run, bondId, partnerA, partnerB, partner, mockCreate],
   );
 
   /**
-   * @param willExecuteImmediately Whether the caller expects this to clear the
-   *   small-spend rules and settle on the spot. Only decides which notification
-   *   the partner gets — telling them "your signature is needed" for a payment
-   *   that already went through is alarming and wrong. It is a client-side
-   *   prediction from the same live rules the form previews, so a simultaneous
-   *   spend by the partner could in theory make it stale; the money is unaffected
-   *   either way, since the contract is the one enforcing the limits.
+   * @param willExecuteImmediately The client-side prediction from the live rules
+   *   the form previews. Live, the receipt is the authority (SpendExecuted in the
+   *   same tx); the prediction is only the fallback if its logs can't be decoded.
+   *   It decides which notification the partner gets — "your signature is
+   *   needed" for a payment that already went through is alarming and wrong.
+   * @returns the outcome once mined, or null on failure.
    */
   const proposeSpend = useCallback(
     (to: `0x${string}`, amount: bigint, willExecuteImmediately: boolean) =>
-      run(async () => {
-        const notify = (spendId?: `0x${string}`) => {
-          if (!partner) return;
-          sendNotification(
-            partner,
-            willExecuteImmediately ? 'vault_spend_executed' : 'vault_spend_proposed',
-            { amount: formatUsdc(amount), token: 'USDC', spendId },
-          );
-        };
-
+      run<ProposeOutcome>('propose', 'propose', async ({ confirming }) => {
+        let outcome: ProposeOutcome;
         if (USE_MOCKS) {
           await simulateTx(undefined, `Send ${formatUsdc(amount)} USDC`);
-          const { spendId, executed } = mockPropose(to, amount);
-          // The simulated store is authoritative here, so prefer its answer.
-          if (executed && partner) {
-            sendNotification(partner, 'vault_spend_executed', {
-              amount: formatUsdc(amount),
-              token: 'USDC',
-            });
-          } else {
-            notify(spendId);
-          }
-          return;
+          // The simulated store is authoritative here.
+          outcome = mockPropose(to, amount);
+        } else {
+          const receipt = await sendAndConfirm(moduleCall('proposeSpend', [to, amount.toString()]), confirming);
+          outcome = readProposeReceipt(receipt) ?? { executed: willExecuteImmediately, spendId: null };
         }
 
-        const { finalPayload } = await MiniKit.commandsAsync.sendTransaction({
-          transaction: [
-            {
-              address: VAULT_ADDRESSES.BOND_VAULT_MODULE,
-              abi: BOND_VAULT_MODULE_ABI as never,
-              functionName: 'proposeSpend',
-              args: [to, amount.toString()],
-            },
-          ],
-        });
-        if (finalPayload.status === 'error') throw new MiniKitError(finalPayload);
-
-        // No spendId on chain yet: sendTransaction resolves on submission, not
-        // on mining, so the deep link falls back to the vault screen.
-        notify();
+        if (!partner) return outcome;
+        const usdc = { amount: formatUsdc(amount), token: 'USDC' };
+        if (outcome.executed) {
+          void sendNotification(partner, 'vault_spend_executed', usdc);
+        } else {
+          void sendNotification(partner, 'vault_spend_proposed', { ...usdc, spendId: outcome.spendId ?? undefined });
+        }
+        return outcome;
       }),
     [run, partner, mockPropose],
   );
 
+  /** @returns whether the payment executed once mined, or null on failure. */
   const approveSpend = useCallback(
     (spendId: `0x${string}`) =>
-      run(async () => {
+      run(spendId, 'approve', async ({ confirming }) => {
+        let executed = true;
         if (USE_MOCKS) {
-          await simulateTx(undefined, "Approve & send");
+          await simulateTx(undefined, 'Approve & send');
           mockApprove(spendId);
-          if (partner) sendNotification(partner, 'vault_spend_approved');
-          return;
+        } else {
+          const receipt = await sendAndConfirm(moduleCall('approveSpend', [spendId]), confirming);
+          executed = receiptExecuted(receipt, spendId);
         }
-
-        const { finalPayload } = await MiniKit.commandsAsync.sendTransaction({
-          transaction: [
-            {
-              address: VAULT_ADDRESSES.BOND_VAULT_MODULE,
-              abi: BOND_VAULT_MODULE_ABI as never,
-              functionName: 'approveSpend',
-              args: [spendId],
-            },
-          ],
-        });
-        if (finalPayload.status === 'error') throw new MiniKitError(finalPayload);
-        if (partner) sendNotification(partner, 'vault_spend_approved');
+        // "Approved — it has been sent" must only go out when the money actually moved.
+        if (partner && executed) void sendNotification(partner, 'vault_spend_approved');
+        return executed;
       }),
     [run, partner, mockApprove],
   );
 
+  /** @returns true once the cancellation is mined, or null on failure. */
   const cancelSpend = useCallback(
     (spendId: `0x${string}`) =>
-      run(async () => {
+      run(spendId, 'cancel', async ({ confirming }) => {
         if (USE_MOCKS) {
-          await simulateTx(undefined, "Cancel payment");
+          await simulateTx(undefined, 'Cancel payment');
           mockCancel(spendId);
-          if (partner) sendNotification(partner, 'vault_spend_cancelled');
-          return;
+        } else {
+          await sendAndConfirm(moduleCall('cancelSpend', [spendId]), confirming);
         }
-
-        const { finalPayload } = await MiniKit.commandsAsync.sendTransaction({
-          transaction: [
-            {
-              address: VAULT_ADDRESSES.BOND_VAULT_MODULE,
-              abi: BOND_VAULT_MODULE_ABI as never,
-              functionName: 'cancelSpend',
-              args: [spendId],
-            },
-          ],
-        });
-        if (finalPayload.status === 'error') throw new MiniKitError(finalPayload);
-        if (partner) sendNotification(partner, 'vault_spend_cancelled');
+        if (partner) void sendNotification(partner, 'vault_spend_cancelled');
+        return true;
       }),
     [run, partner, mockCancel],
   );
 
-  const reset = useCallback(() => {
-    setState('idle');
-    setError(null);
-    setTxError(null);
-  }, []);
+  const resetPropose = useCallback(() => reset('propose'), [reset]);
 
-  return { state, error, txError, createVault, proposeSpend, approveSpend, cancelSpend, reset };
+  return {
+    // One shared state, for callers that show a single status for every action.
+    state: latest.state,
+    error: latest.error,
+    txError: latest.txError,
+    reset,
+    // Per action.
+    propose: statusOf('propose'),
+    resetPropose,
+    /** Status of the approve/cancel running (or last run) on one spend. */
+    spendAction: statusOf,
+    createVault,
+    proposeSpend,
+    approveSpend,
+    cancelSpend,
+  };
 }

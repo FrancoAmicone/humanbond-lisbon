@@ -9,6 +9,7 @@
  * Same router env as the personal-agent chat (ZG_ROUTER_CHAT_* overrides).
  */
 import { NextResponse } from 'next/server';
+import { requireSession } from '@/lib/server/session';
 import { getSwapQuote } from '@/lib/agents/uniswap';
 
 const BASE_URL =
@@ -64,6 +65,8 @@ Never exceed the limits above; if a request exceeds them, say so and return acti
 }
 
 export async function POST(req: Request) {
+  const auth = requireSession(req);
+  if (auth instanceof Response) return auth;
   const apiKey = process.env.ZG_ROUTER_CHAT_API_KEY ?? process.env.ZG_ROUTER_API_KEY;
   if (!apiKey)
     return NextResponse.json({ error: 'ZG_ROUTER_(CHAT_)API_KEY is not set in miniapp/.env.local' }, { status: 500 });

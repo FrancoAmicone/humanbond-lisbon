@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { requireSession } from '@/lib/server/session';
 import { getSession } from '@/lib/agents/activationSessions.server';
 
 /**
@@ -6,6 +7,8 @@ import { getSession } from '@/lib/agents/activationSessions.server';
  * reopened — the work continued on the server while the page was gone.
  */
 export async function GET(request: Request) {
+  const auth = requireSession(request);
+  if (auth instanceof Response) return auth;
   const id = new URL(request.url).searchParams.get('sessionId');
   if (!id) return NextResponse.json({ error: 'sessionId is required' }, { status: 400 });
 

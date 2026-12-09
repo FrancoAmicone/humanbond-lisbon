@@ -6,6 +6,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { VAULT_ADDRESSES } from '@/lib/contracts/vault';
 import { USE_MOCKS } from '@/lib/config';
+import { vaultPollingOptions, vaultQueryKeys } from '@/lib/vault/queries';
 
 const EXPLORER_API = 'https://worldchain-mainnet.explorer.alchemy.com/api/v2';
 
@@ -29,10 +30,11 @@ type BlockscoutTransfer = {
 
 export function useVaultTransfers(vaultAddress: `0x${string}` | null) {
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['vaultTransfers', vaultAddress],
+    queryKey: vaultQueryKeys.transfers(vaultAddress),
     queryFn: async (): Promise<VaultTransfer[]> => {
       const res = await fetch(
         `${EXPLORER_API}/addresses/${vaultAddress}/token-transfers?token=${VAULT_ADDRESSES.USDC}`,
+        { cache: 'no-store' },
       );
       if (!res.ok) throw new Error(`Explorer API ${res.status} for ${vaultAddress}`);
       const j = (await res.json()) as { items: BlockscoutTransfer[] };
@@ -46,7 +48,10 @@ export function useVaultTransfers(vaultAddress: `0x${string}` | null) {
       }));
     },
     enabled: !USE_MOCKS && !!vaultAddress,
-    staleTime: 30_000,
+    staleTime: 10_000,
+    // A third-party explorer: poll a little slower than the chain reads.
+    ...vaultPollingOptions,
+    refetchInterval: 20_000,
   });
 
   // The error travels: a dead explorer must never render as "no transfers yet",

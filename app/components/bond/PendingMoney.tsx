@@ -21,7 +21,7 @@ import { formatUsdc, shortAddress } from '@/lib/vault/usdc';
 import { spendStatus, type VaultSpend } from '@/lib/vault/types';
 import { META } from '@/lib/design';
 import type { Payment } from '@/lib/agent/agentStore';
-import type { TxState } from '@/lib/hooks/useVaultActions';
+import type { ActionStatus, TxState } from '@/lib/hooks/useVaultActions';
 
 function relativeTime(timestamp: bigint): string {
   const seconds = Math.max(0, Math.floor(Date.now() / 1000) - Number(timestamp));
@@ -37,6 +37,7 @@ export function PendingMoney({
   viewer,
   partnerName,
   txState,
+  spendAction,
   onApprove,
   onCancel,
 }: {
@@ -46,12 +47,15 @@ export function PendingMoney({
   proposals: Payment[];
   viewer: `0x${string}` | null;
   partnerName: string;
-  txState: TxState;
+  /** Shared state (older callers). Ignored when `spendAction` is given. */
+  txState?: TxState;
+  /** Per-spend status, so signing one payment doesn't freeze the others. */
+  spendAction?: (spendId: `0x${string}`) => ActionStatus;
   onApprove: (spendId: `0x${string}`) => void;
   onCancel: (spendId: `0x${string}`) => void;
 }) {
   const router = useRouter();
-  const busy = txState === 'sending';
+  const sharedBusy = txState === 'sending';
   // One pass: the open list and the "needs you" count come out together, and
   // spendStatus is computed once per spend instead of once per spend per pass.
   const open: { spend: VaultSpend; needsYou: boolean }[] = [];
@@ -78,6 +82,12 @@ export function PendingMoney({
 
       <div className="bg-white rounded-2xl divide-y divide-gray-100">
         {open.map(({ spend, needsYou }) => {
+          const action = spendAction?.(spend.spendId);
+          const busy = action ? action.state === 'sending' : sharedBusy;
+          // "Signing…" while World App is open, "Confirming…" until the block lands.
+          const busyLabel = action?.phase === 'confirming' ? 'Confirming…' : 'Signing…';
+          const approving = busy && action?.kind !== 'cancel';
+          const cancelling = busy && action?.kind === 'cancel';
           return (
             <div key={spend.spendId} className="px-5 py-4 space-y-3">
               <div className="flex items-start justify-between gap-4">
@@ -103,14 +113,14 @@ export function PendingMoney({
                     disabled={busy}
                     className="flex-1 py-3 px-4 rounded-xl bg-black text-white font-anton text-[11px] uppercase tracking-[0.15em] hover:bg-gray-900 transition-colors active:scale-[0.98] disabled:opacity-50"
                   >
-                    {busy ? 'Signing…' : 'Approve & send'}
+                    {approving ? busyLabel : 'Approve & send'}
                   </button>
                   <button
                     onClick={() => onCancel(spend.spendId)}
                     disabled={busy}
                     className="px-4 font-anton text-[11px] text-gray-400 hover:text-red-500 uppercase tracking-wide transition-colors disabled:opacity-50"
                   >
-                    Decline
+                    {cancelling ? busyLabel : 'Decline'}
                   </button>
                 </div>
               ) : (
@@ -119,9 +129,13 @@ export function PendingMoney({
                   disabled={busy}
                   className="w-full py-2 font-anton text-[11px] text-gray-400 hover:text-red-500 uppercase tracking-wide transition-colors disabled:opacity-50"
                 >
-                  Cancel request
+                  {cancelling ? busyLabel : 'Cancel request'}
                 </button>
               )}
+
+              {action?.state === 'error' && action.error ? (
+                <p className="text-[11px] font-medium text-red-500">{action.error}</p>
+              ) : null}
             </div>
           );
         })}

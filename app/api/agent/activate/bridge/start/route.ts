@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { createPublicClient, http, isAddress } from 'viem';
+import { requireSession } from '@/lib/server/session';
+import { createPublicClient, http } from 'viem';
 import { worldchain } from 'viem/chains';
 import { createAndStoreAgentKey, markAgentRegistered } from '@/lib/agents/agentKeyVault.server';
 import { startActivation } from '@/lib/agents/activationSessions.server';
@@ -24,18 +25,19 @@ import {
  * persisted only after AgentBook accepts the proof.
  */
 export async function POST(request: Request) {
+  const auth = requireSession(request);
+  if (auth instanceof Response) return auth;
   try {
     const body = (await request.json().catch(() => ({}))) as {
       owner?: string;
       bondId?: string;
     };
-    if (!body.owner || !isAddress(body.owner)) {
-      return NextResponse.json(
-        { error: 'owner (the partner wallet this agent acts for) is required' },
-        { status: 400 },
-      );
+    // The agent acts for the SIGNED-IN wallet only. Trusting a body `owner`
+    // let anyone with an Orb proof link their agent to a victim's wallet.
+    const owner = auth.address as `0x${string}`;
+    if (body.owner && body.owner.toLowerCase() !== owner.toLowerCase()) {
+      return NextResponse.json({ error: 'owner must be the signed-in wallet' }, { status: 403 });
     }
-    const owner = body.owner as `0x${string}`;
 
     const client = createPublicClient({
       chain: worldchain,

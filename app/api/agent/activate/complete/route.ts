@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { requireSession } from '@/lib/server/session';
 import { createPublicClient, http } from 'viem';
 import { worldchain } from 'viem/chains';
 import {
@@ -26,6 +27,8 @@ type CompleteActivationBody = {
 };
 
 export async function POST(request: Request) {
+  const auth = requireSession(request);
+  if (auth instanceof Response) return auth;
   // Surfacing, not swallowing: this runs on a phone with no terminal attached,
   // and Next returns a bodyless 500 for a thrown error — which reads as "HTTP 500"
   // and nothing else. The message is the whole point of this test, so it is

@@ -1,3 +1,4 @@
+import { AuthGate } from "@/app/components/AuthGate";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
@@ -6,5 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function HomeLayout({ children }: { children: React.ReactNode }) {
-  return children;
+  return <AuthGate requireWallet={false}>{children}</AuthGate>;
 }

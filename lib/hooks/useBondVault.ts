@@ -13,6 +13,7 @@ import { USE_MOCKS } from '@/lib/config';
 import { BOND_VAULT_MODULE_ABI, ERC20_ABI, VAULT_ADDRESSES, VAULT_RULES } from '@/lib/contracts/vault';
 import { BOND_REGISTRAR_ADDRESS, BOND_REGISTRAR_ABI } from '@/lib/contracts/registrar';
 import { predictVaultAddress } from '@/lib/vault/safeAddress';
+import { vaultPollingOptions, vaultQueryKeys } from '@/lib/vault/queries';
 import type { BondVault, ForeignAsset } from '@/lib/vault/types';
 import { useMockVaultStore, mockRemainingFreeAllowance, MOCK_VAULT } from '@/lib/mocks/vaultStore';
 
@@ -170,11 +171,12 @@ export function useBondVault(
   const mockEnsLabel = useMockVaultStore((s) => s.ensLabel);
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['bondVault', bondId],
+    queryKey: vaultQueryKeys.vault(bondId),
     queryFn: () =>
       fetchVault(partnerA as `0x${string}`, partnerB as `0x${string}`, bondId as `0x${string}`),
     enabled: !USE_MOCKS && !!partnerA && !!partnerB && !!bondId,
-    staleTime: 15_000,
+    staleTime: 10_000,
+    ...vaultPollingOptions,
   });
 
   const mocked = useMemo(

@@ -1,9 +1,12 @@
 import { NextResponse } from 'next/server';
 import type { IDKitResult } from '@worldcoin/idkit';
+import { devOnly } from '@/lib/server/devOnly';
 
 export const runtime = 'nodejs';
 
 export async function POST(request: Request) {
+  const blocked = devOnly();
+  if (blocked) return blocked;
   try {
     const result = (await request.json()) as IDKitResult;
     const rpId = process.env.AGENTKIT_RP_ID;

@@ -86,7 +86,9 @@ export const useAuthStore = create<AuthState>()(
           isVerified: false,
           verificationData: null,
           walletAddress: null,
-          manuallyDisconnected: true, // Set flag to prevent auto-reconnect
+          // Expiry is not a manual disconnect: after re-verifying, the wallet
+          // must auto-reconnect instead of hiding behind "Connect Wallet".
+          manuallyDisconnected: false,
         })
       },
 
