@@ -50,7 +50,9 @@ _Armado el 2026-12-09 a partir de 6 revisiones del código (contratos, agentes, 
 3. **Chat** (home) — tu agente + tarjetas de propuesta.
 4. **Billetera** — saldo, "esperando tu aprobación", actividad, agenda de destinatarios, disolver.
 
-**Se corta de v1:** testamento/herederos, prueba de vida, inversiones/swaps (Uniswap), órdenes permanentes, "tarjeta en archivo", galería NFT, perfil, múltiples bonds, TIME/milestones en UI, activación AgentKit, claves de agente en servidor, rutas `/test`, `/vault` vieja.
+**Se corta de v1:** testamento/herederos, inversiones/swaps (Uniswap), órdenes permanentes, "tarjeta en archivo", múltiples bonds, TIME/milestones en UI, claves de agente en servidor, rutas `/test`, `/vault` vieja.
+
+**Vuelve (es identidad del producto, ver §2b):** prueba de vida con Face Check y agente respaldado por un humano (AgentKit), esta vez bien hechos: on-chain y sin claves en servidor.
 
 ### Guardrails
 - El modelo solo referencia **destinatarios de la agenda** (los agrega un humano; la pareja ve "nuevo destinatario").
@@ -63,6 +65,34 @@ _Armado el 2026-12-09 a partir de 6 revisiones del código (contratos, agentes, 
 - **Auth:** nonce en servidor → `walletAuth` → verificar SIWE → cookie de sesión. Todo `/api/*` exige sesión y membresía del bond.
 - **LLM:** interfaz `lib/llm/provider.ts` (mainstream con tool-calling confiable por defecto; 0G opcional; mock).
 - **0G:** fuera del camino crítico. Opcional: hash de auditoría de cada acuerdo en 0G Storage.
+
+## 2b. Identidad: prueba de vida y agente respaldado por humano
+
+Esto ganó la hackathon y es parte de la identidad de HumanBond. En la fase 0 se sacó **porque la
+implementación no hacía lo que prometía**, no porque sobrara:
+- La prueba de vida era un contador en `localStorage` (`HEARTBEAT_CYCLE_DAYS = 90`) y un `verify` de
+  MiniKit; **ningún contrato desplegado tiene lógica de prueba de vida ni de fallecimiento** (revisado
+  en los ABIs y en los `.sol` locales). La UI prometía una regla que la cadena no cumplía.
+- La activación de AgentKit firmaba con claves privadas de agentes de demo guardadas en el servidor.
+
+### Prueba de vida (Face Check) — on-chain, fase 5
+- Cada partner hace **Face Check** cada 90 días; el contrato guarda `lastAlive[humano]` (prueba
+  verificada on-chain, nullifier por período para que no se reutilice).
+- **Divorcio normal**: sin cambios — cualquiera lo pide, 3 días de espera, split 50/50 automático.
+- **Fallecimiento**: el sobreviviente llama `reportDeceased(partner)`. Solo procede si el último
+  Face Check del partner venció (> 90 días). Se abre una ventana de gracia (p. ej. 30 días, con
+  notificaciones); si el partner hace Face Check, se cancela. Vencida la gracia, `claimEstate()`
+  pasa el 100 % del vault al sobreviviente y cierra el bond.
+- Recordatorios por notificación de World App a los 75, 85 y 90 días.
+- Va en el **redeploy de la fase 5** junto con World ID 4 y el esquema multisig/TFH (TD-001/TD-002):
+  un solo redeploy, una sola auditoría. Antes de diseñar el `verify`, confirmar en la doc oficial de
+  World cómo se pide y verifica on-chain la credencial de Face Check en World ID 4.
+
+### Agente respaldado por humano (AgentKit) — fase 3
+- Cada agente personal tiene su propia clave, **nunca** en el servidor en claro (KMS o derivada por
+  usuario), y se registra en AgentKit con la prueba de humanidad de su dueño.
+- El servidor solo acepta acciones de un agente cuyo registro AgentKit apunte al humano de la sesión.
+- El agente sigue sin mover plata: redacta; el humano firma.
 
 ---
 
@@ -88,9 +118,9 @@ _Armado el 2026-12-09 a partir de 6 revisiones del código (contratos, agentes, 
 | **0. Limpieza y seguridad urgente** | Rotar claves; `.gitignore` del signing-key; cerrar `/api/notify` y `/api/test/*`; sacar narración falsa y textos demo de paths vivos; decidir direcciones TEST vs PROD y alinear CLAUDE.md/env | 2–3 días |
 | **1. Demo clickeable del modelo nuevo** | 4 pantallas en modo mock reusando el simulador de vault; `MockLlm` que pasa por el mismo pipeline herramienta → validación → propuesta; toggle "actuar como" para los dos | 4–5 días |
 | **2. Fundaciones** | MiniKit 2 + IDKit 4; SIWE + sesión; Postgres + Drizzle; estructura por features; mocks como adapter (sin `if USE_MOCKS` en páginas) | 5–6 días |
-| **3. Agentes reales** | Agente personal + agente de pareja en servidor, máquina de estados de propuestas, agenda, guardrails, proveedor LLM | 5–7 días |
+| **3. Agentes reales** | Agente personal respaldado por humano (AgentKit, §2b) + agente de pareja en servidor, máquina de estados de propuestas, agenda, guardrails, proveedor LLM | 5–7 días |
 | **4. Cadena + notificaciones** | Reconciliación on-chain (cron + logs), notificaciones del servidor, deep links, refresco de saldo/pendientes | 3–4 días |
-| **5. Contratos de producción** | Ownership a multisig/timelock (o esquema TFH), límites en setters, guardar nullifiers, tests de upgrade/fuzz, auditoría, redeploy, whitelist | 1–3 semanas (depende de auditoría) |
+| **5. Contratos de producción** | Prueba de vida Face Check + fallecimiento (§2b); ownership a multisig/timelock (o esquema TFH), límites en setters, guardar nullifiers, tests de upgrade/fuzz, auditoría, redeploy, whitelist | 1–3 semanas (depende de auditoría) |
 | **6. Calidad y envío** | Tests E2E de los dos lados + suite de prompt injection, safe areas, i18n, privacidad, assets, envío a revisión | 3–5 días |
 
 **Total:** ~5–6 semanas de desarrollo + lo que tarde la auditoría/revisión de contratos.
